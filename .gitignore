@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.DS_Store
+# Never commit solver licenses
+*.lic
+mosek/
+# Scratch outputs (curated results live in results/)
+results/scratch/

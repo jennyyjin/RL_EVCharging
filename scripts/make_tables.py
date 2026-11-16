@@ -1,0 +1,99 @@
+#!/usr/bin/env python
+"""Build comparison tables (Markdown) from saved run directories. Does not re-simulate.
+
+Usage: python scripts/make_tables.py results/<run_dir> [...] > docs/<name>.md
+
+"Served" fractions are pooled over all EVs in the run. kWh and $ are totals or per-day
+means as labelled. Paired differences are policy minus greedy on the same day:
+mean +/- standard error over days.
+"""
+import sys
+
+import numpy as np
+import pandas as pd
+
+
+def describe(ep: pd.DataFrame) -> str:
+    r0 = ep.iloc[0]
+    days = sorted(ep.seed.unique().tolist())
+    if r0.generator == 'real':
+        src = (f'replayed historical ACN-Data sessions, {r0.site}, '
+               f'{ep.session_day.min()} to {ep.session_day.max()} ({len(days)} days)')
+    else:
+        src = (f'synthetic sessions from SustainGym\'s GMM fitted to ACN-Data, {r0.site}, '
+               f'{r0.period}, seeds {days[0]}-{days[-1]}')
+    return src
+
+
+def served(ev: pd.DataFrame, tol: float) -> pd.Series:
+    return ev.assign(ok=ev.unmet_kwh <= tol + 1e-12).groupby('policy', sort=False).ok.mean()
+
+
+def paired(ep: pd.DataFrame, col: str) -> dict:
+    piv = ep.pivot(index='seed', columns='policy', values=col)
+    out = {}
+    for p in piv.columns:
+        d = piv[p] - piv['greedy']
+        out[p] = (d.mean(), d.std(ddof=1) / np.sqrt(len(d)) if len(d) > 1 else float('nan'), (d < -1e-9).sum(), len(d))
+    return out
+
+
+def table_default(d: str) -> None:
+    ep = pd.read_csv(f'{d}/episodes.csv'); ev = pd.read_csv(f'{d}/evs.csv')
+    s01, s1 = served(ev, 0.1), served(ev, 1.0)
+    g = ep.groupby('policy', sort=False)
+    print(f'## Default SustainGym env: {describe(ep)}\n')
+    print('Reward = SustainGym default (charging profit - carbon cost - violation penalty), **not electricity cost**. '
+          'Rounding = SustainGym nearest-pilot rounding (violations possible).\n')
+    print('| policy | days | EVs | requested kWh | delivered kWh | unmet kWh | served (tol 1 kWh) | served (tol 0.1 kWh) | '
+          'delivered / no-network bound | default reward $/day | kg CO2/day | violation steps/day | sim s/day |')
+    print('|' + '---|' * 13)
+    for p, x in g:
+        print(f'| {p} | {len(x)} | {x.n_evs.sum()} | {x.requested_kwh.sum():.1f} | {x.delivered_kwh.sum():.1f} | '
+              f'{x.unmet_kwh.sum():.1f} | {s1[p]:.3f} | {s01[p]:.3f} | '
+              f'{(x.delivered_kwh / x.max_deliverable_kwh_no_network).mean():.3f} | {x["return"].mean():.3f} | '
+              f'{x.emissions_kg_co2.mean():.1f} | {x.n_violation_steps.mean():.1f} | {x.episode_s.mean():.2f} |')
+    print()
+
+
+def table_cost(d: str) -> None:
+    ep = pd.read_csv(f'{d}/episodes.csv'); ev = pd.read_csv(f'{d}/evs.csv')
+    s01, s1 = served(ev, 0.1), served(ev, 1.0)
+    g = ep.groupby('policy', sort=False)
+    r0 = ep.iloc[0]
+    print(f'## Cost env: {describe(ep)}\n')
+    print(f'Price: `{r0.price_model}`. This is the SCE TOU EV-4 summer tariff from Lee et al. (2021), '
+          f'**not CAISO market data**. Unmet-energy penalty: ${r0.unmet_penalty_per_kwh:g}/kWh at departure. '
+          f'Rounding: {r0.rounding}. Online policies see only estimated departures and the published tariff.\n')
+    print('| policy | days | EVs | delivered kWh | unmet kWh | served (tol 1 kWh) | served (tol 0.1 kWh) | '
+          'energy cost $/day | avg price paid $/kWh | unmet penalty $/day | total cost $/day | violation steps | sim s/day |')
+    print('|' + '---|' * 13)
+    for p, x in g:
+        print(f'| {p} | {len(x)} | {x.n_evs.sum()} | {x.delivered_kwh.sum():.1f} | {x.unmet_kwh.sum():.1f} | '
+              f'{s1[p]:.3f} | {s01[p]:.3f} | {x.energy_cost_usd.mean():.2f} | '
+              f'{x.energy_cost_usd.sum() / x.delivered_kwh.sum():.4f} | {x.unmet_penalty_usd.mean():.2f} | '
+              f'{x.total_cost_usd.mean():.2f} | {x.n_violation_steps.sum()} | {x.episode_s.mean():.1f} |')
+    print()
+    print('**Paired difference vs. greedy (same days)**: mean ± s.e. per day; "days lower" = days on which the policy\'s value is below greedy\'s.\n')
+    print('| policy | Δ energy cost $/day (days lower) | Δ delivered kWh/day | Δ unmet kWh/day (days lower) | Δ total cost $/day (days lower) |')
+    print('|---|---|---|---|---|')
+    pc, pdlv, pu, pt = (paired(ep, c) for c in ['energy_cost_usd', 'delivered_kwh', 'unmet_kwh', 'total_cost_usd'])
+    for p in ep.policy.unique():
+        if p == 'greedy':
+            continue
+        f = lambda t, lower=True: f'{t[0]:+.2f} ± {t[1]:.2f}' + (f' ({t[2]}/{t[3]})' if lower else '')  # noqa: E731
+        print(f'| {p} | {f(pc[p])} | {f(pdlv[p], False)} | {f(pu[p])} | {f(pt[p])} |')
+    print()
+    if 'llf_steps_modified_by_env' in ep:
+        x = ep[ep.policy == 'llf']
+        print(f'LLF check: in {int(x.llf_steps_charging.sum())} charging steps, the env\'s projection + rounding '
+              f'changed the LLF allocation in {int(x.llf_steps_modified_by_env.sum())}.\n')
+
+
+if __name__ == '__main__':
+    print('# Results tables\n')
+    print('Generated by `scripts/make_tables.py` from saved runs. Solver: MOSEK. '
+          'Sim s/day = wall-clock seconds for the 288-step loop on an Apple M4 Pro.\n')
+    for d in sys.argv[1:]:
+        env = pd.read_csv(f'{d}/episodes.csv', nrows=1).env.iloc[0]
+        (table_cost if env == 'cost' else table_default)(d)

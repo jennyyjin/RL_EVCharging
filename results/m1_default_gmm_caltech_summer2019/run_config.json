@@ -1,0 +1,48 @@
+{
+  "args": {
+    "env": "default",
+    "policies": [
+      "greedy",
+      "mpc"
+    ],
+    "generator": "gmm",
+    "site": "caltech",
+    "period": "Summer 2019",
+    "seeds": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
+    "lookahead": 12,
+    "cost_lookahead": 144,
+    "moer_forecast_steps": 36,
+    "price": "tou",
+    "price_forecast_steps": 144,
+    "unmet_penalty": 1.0,
+    "rounding": "feasible",
+    "solver": "MOSEK",
+    "out": "results/m1_default_gmm_caltech_summer2019"
+  },
+  "command": "python scripts/run_experiment.py --env default --policies greedy mpc --generator gmm --site caltech --period 'Summer 2019' --seeds 0 1 2 3 4 5 6 --out results/m1_default_gmm_caltech_summer2019",
+  "utc_time": "2026-11-16T06:31:49+00:00",
+  "versions": {
+    "python": "3.10.19",
+    "platform": "macOS-15.5-arm64-arm-64bit",
+    "sustaingym": "0.1.7",
+    "acnportal": "0.3.3",
+    "cvxpy": "1.7.5",
+    "Mosek": "10.2.19",
+    "clarabel": "0.11.1",
+    "numpy": "2.2.6",
+    "pandas": "2.3.3",
+    "scikit-learn": "1.7.2",
+    "gymnasium": "0.28.1",
+    "git_commit": "538b984",
+    "git_dirty": true
+  },
+  "paired_inputs_identical": true
+}

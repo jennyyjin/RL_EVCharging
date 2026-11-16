@@ -1,0 +1,6 @@
+# Direct dependencies. Exact resolved versions are in requirements-lock.txt.
+sustaingym[evcharging]==0.1.7
+# acnportal imports pkg_resources, which setuptools>=81 no longer provides.
+setuptools<81
+# sustaingym.algorithms.base imports tqdm but sustaingym does not declare it.
+tqdm
