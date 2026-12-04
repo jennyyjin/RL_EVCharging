@@ -1,0 +1,13 @@
+[        0 steps,   6.0 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh  (init reference)
+[   150000 steps,  45.2 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh  (best)
+[   300000 steps,  56.8 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[   450000 steps, 120.4 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[   600000 steps, 130.9 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[   750000 steps, 141.4 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[   900000 steps, 152.1 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[  1050000 steps, 162.5 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[  1200000 steps, 173.2 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[  1350000 steps, 203.8 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[  1500000 steps, 268.5 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+[  1506816 steps, 278.9 min] val total cost $59.56/day  energy $10.38  unmet 49.2 kWh
+Saved models and logs to results/ppo/shared_caiso_lam1_seed0/

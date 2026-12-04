@@ -1,0 +1,6 @@
+{
+  "demand_scale": 50.0,
+  "time_scale": 144.0,
+  "price_scale": 0.1,
+  "forecast_hours": 12
+}

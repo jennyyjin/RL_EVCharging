@@ -1,0 +1,2 @@
+120
+# mean validation total cost $/day by margin (min): {0: np.float64(61.92555596516541), 30: np.float64(60.81398731394225), 60: np.float64(60.211011728005005), 120: np.float64(60.02277921507969)}
