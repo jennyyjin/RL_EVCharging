@@ -1,97 +1,107 @@
-# SustainGym `EVChargingEnv` inspection notes (sustaingym 0.1.7)
+# Notes on SustainGym's `EVChargingEnv` (sustaingym 0.1.7)
 
-Source read from the installed package under `.venv/lib/python3.10/site-packages/sustaingym/`
-(`envs/evcharging/env.py`, `event_generation.py`, `algorithms/evcharging/baselines.py`, `envs/utils.py`)
-and from `acnportal/acnsim/simulator.py`. Line references are to those files.
+These notes come from reading the installed source in `.venv/lib/python3.10/site-packages/sustaingym/`
+(`envs/evcharging/env.py`, `event_generation.py`, `algorithms/evcharging/baselines.py`,
+`envs/utils.py`) and `acnportal/acnsim/simulator.py`.
 
-## Episode and time
-- An episode is one simulated day: 288 steps of 5 minutes each (`TIMESTEP_DURATION = 5`).
-  Every smoke episode ran exactly 288 steps and ended with `terminated=True`. `truncated` is always `False`.
-- **Caltech site:** 54 EVSEs (`num_stations = 54`) and 8 aggregate network constraints (three-phase,
-  `cn.constraint_matrix` has shape 8×54).
+## Episodes
 
-## Observation (dict)
-| key | shape | units / meaning |
+An episode is one day: 288 steps of 5 minutes (`TIMESTEP_DURATION = 5`). Every episode we ran
+lasted exactly 288 steps and ended with `terminated=True`. `truncated` is always `False`. The
+Caltech site has 54 EVSEs and 8 three-phase network constraints (`cn.constraint_matrix` is 8×54).
+
+## Observation
+
+| key | shape | meaning |
 |---|---|---|
-| `timestep` | 1 | t / 288 (fraction of day) |
-| `est_departures` | 54 | **estimated** departure minus current t, in 5-min periods. 0 if no EV is plugged in. Can be negative when the EV overstays its estimate. |
-| `demands` | 54 | remaining requested energy, kWh (`session_info.remaining_demand`) |
-| `prev_moer` | 1 | current marginal CO2 emission rate, kg CO2/kWh |
-| `forecasted_moer` | k (default 36) | MOER forecast for the next k steps, kg CO2/kWh, from bundled SGIP CAISO SCE data |
+| `timestep` | 1 | t / 288 |
+| `est_departures` | 54 | estimated departure minus t, in 5-min periods. 0 if nothing is plugged in, negative if the EV has stayed past its estimate |
+| `demands` | 54 | remaining requested energy, kWh |
+| `prev_moer` | 1 | current marginal emissions rate, kg CO2/kWh |
+| `forecasted_moer` | k (default 36) | MOER forecast for the next k steps, from bundled SGIP CAISO SCE data |
 
-**Actual departures are not observed.** The environment shows only the driver-estimated departure.
-Neither trace generator sets estimated departure equal to actual departure: in the inspected episodes,
-0% of sessions had them equal. There is **no electricity price** anywhere in the observation or the
-reward.
+The env only shows the driver's estimated departure, never the actual one. The two never matched
+in any session we looked at. There is no electricity price in either the observation or the
+reward. Our `CostEVChargingEnv` adds one.
 
 ## Action
-- `Box(0, 1, shape=(54,))` is a normalized pilot signal for each EVSE, multiplied by 32 A (`ACTION_SCALE_FACTOR`).
-- Processing order inside `step()` (`_to_schedule`):
-  1. **Projection** (because `project_action_in_env=True`). This solves an L2 projection onto
-     {rate ≤ min(1, remaining demand), three-phase magnitude constraints}, a second-order-cone (SOC)
-     problem solved by MOSEK.
-  2. **Rounding to allowed pilots, after projection.** One EVSE type uses {0, 8, 16, 24, 32} A
-     (`np.round(a/8)*8`). The other uses {0} ∪ {6..32} A (values below 6 A become 0, the rest are rounded).
-  3. The simulator applies the schedule. **If it is infeasible, acnportal only issues a warning and
-     applies it anyway** (`simulator.py` `_update_schedules`). SustainGym hides that warning when
-     `verbose < 2`.
-- Consequence: rounding *after* projection can push a projected-feasible action above a network
-  constraint. We observed this in practice: up to 10 violating steps per day for MPC, with a median
-  of 8 A over the limit (see `docs/results.md`). The only penalty is
-  `VIOLATION_WEIGHT = $0.001/kWh`, which is negligible. The env therefore does **not** strictly
-  enforce network constraints. **Fixed in `CostEVChargingEnv`** (`rounding='feasible'`): round-down plus reclamation, as in Lee et al.,
-  Sec. V-D. Applied to every policy. The runner asserts that violations are zero.
-- The battery is `Linear2StageBattery`, with an initial charge of 100 − requested kWh and a 100 kWh
-  capacity. Above 80% state of charge, its maximum rate tapers. Since requests fill the battery to
-  100%, many sessions end a few hundredths of a kWh short even under greedy. That is why the
-  completion rate depends heavily on the tolerance.
 
-## Reward (per step, in $)
-`reward = profit − carbon_cost − excess_charge` (`_get_reward`):
-- `profit` = delivered kWh × $0.03/kWh (a revenue of $0.15/kWh times a 20% margin).
-- `carbon_cost` = delivered kWh × MOER (kg/kWh) × $30.85 per tonne.
-- `excess_charge` = network-constraint excess current × kWh conversion × $0.001/kWh.
-- **This is not electricity cost.** Charging is profitable whenever MOER < about 0.97 kg/kWh.
-  There is **no penalty for energy left unmet at departure.** Unmet energy only reduces profit.
-- Energy conversion: 1 A for 1 period = 208 V × 5 min = 0.017333 kWh (`A_PERS_TO_KWH`). We verified
-  every episode that the EV records' `energy_delivered` equals the sum of the simulator charging
-  rates times this constant, to within 1e-6 relative.
+The action is a `Box(0, 1, shape=(54,))` pilot signal per EVSE, scaled by 32 A. Inside `step()`
+(`_to_schedule`) it goes through three stages:
 
-## Data generators (bundled, no external download)
-- `RealTraceGenerator(site, period, sequential=True, seed=s)` **replays historical ACN-Data sessions**
-  for the day `period_start + s` (bundled `data/evcharging/acn_data/*.csv.gz`). It keeps only claimed
-  sessions, meaning those with a user-supplied energy request and estimated departure.
-- `GMMsTraceGenerator(site, period, seed=s)` **samples synthetic sessions** from a 30-component GMM
-  fitted to ACN-Data, together with the empirical daily count and station usage. These are not
-  historical sessions.
-- Default periods are Summer 2019 (2019-05-01 to 08-31), Fall 2019, Spring 2020 and Summer 2021.
+1. Projection onto {rate ≤ min(1, remaining demand), three-phase constraints}. This is an L2
+   projection solved as an SOC problem with MOSEK.
+2. Rounding to allowed pilots, after projection. One EVSE type allows {0, 8, 16, 24, 32} A. The
+   other allows 0 or 6–32 A, so anything below 6 A becomes 0.
+3. The simulator applies the schedule. If the schedule is infeasible, acnportal only warns and
+   applies it anyway (`simulator.py`, `_update_schedules`). SustainGym hides that warning unless
+   `verbose >= 2`.
 
-### Seeding and paired inputs
-- `env.reset(seed=s)` reseeds the generator. For GMM traces it also sets `gmm.random_state`.
-  Re-running the same command gave byte-identical metrics.
-- Our runner builds a fresh env for each (policy, seed). It hashes the session tuples (arrival, actual
-  departure, estimated departure, requested kWh, station), the MOER array and the simulation day, and
-  asserts that the hashes match across policies. Session IDs are `uuid4` values and are random, so
-  they are excluded from the hash. They do not affect dynamics.
+So rounding after projection can push a feasible action over a network limit, and it does. We saw
+up to 10 violating steps per day for MPC, with a median of 8 A over the limit. The only penalty is
+`VIOLATION_WEIGHT = $0.001/kWh`, which is negligible, so the network limits aren't really enforced.
+`CostEVChargingEnv` fixes this with feasible rounding (`rounding='feasible'`): round down, then add
+capacity back while the constraints hold, as in Lee et al. Sec. V-D. It applies to every policy, and
+the runner checks that violations are zero.
 
-### Quirks to fix before adding prices
-1. **Day offset in real replay.** `get_event_queue()` builds sessions from `self.day`, then advances
-   the day *before* `reset()` loads MOER and sets the simulator start. Sessions therefore come from
-   day D, while MOER and the simulator clock come from day D+1. This matters as soon as we align
-   prices with sessions. Our outputs record both (`session_day`, `moer_sim_day`).
-2. **Timezone.** `to_la_dt` produces a UTC−07:53 offset, the classic pytz LMT bug from `replace(tzinfo=...)`.
-   Harmless for the current default-environment metrics, but price alignment must use proper
-   `America/Los_Angeles` localization.
-3. **Unmet-energy accounting.** Episodes end after the last departure. Unmet energy at departure is
-   computed from the EV objects (`requested_energy − energy_delivered`). The env does not report it.
+The battery model is `Linear2StageBattery`, with 100 kWh capacity and an initial charge of 100 −
+requested kWh. Its max rate tapers above 80% charge. Since requests fill the battery to 100%, many
+sessions end a few hundredths of a kWh short even under greedy. That's why the served fraction
+depends so much on the tolerance.
 
-## Solver use
-- MOSEK is used in both the projection (every step, all policies) and the MPC problem.
-- SustainGym's `solve_mosek` falls back to ECOS only on `cp.SolverError`. A missing license raises
-  `mosek.Error`, and ECOS is not installed with cvxpy 1.7.5, so without a license the env crashes.
-  `evcharge/compat.py` replaces the function. It makes the same MOSEK call (`warm_start=True`),
-  counts statuses, and raises instead of entering `pdb`. Every smoke solve returned `optimal`.
-- `--solver CLARABEL` works without a license:
-  - greedy results were identical to MOSEK;
-  - MPC results differed slightly (up to 1.2 kWh/day), because the MPC LP has non-unique optima (see
-    `mpc_compatibility.md`).
+## Reward (per step, $)
+
+`reward = profit − carbon_cost − excess_charge` (`_get_reward`), where:
+
+- `profit` = delivered kWh × $0.03/kWh (revenue of $0.15/kWh at a 20% margin);
+- `carbon_cost` = delivered kWh × MOER × $30.85 per tonne;
+- `excess_charge` = excess current over the network limits × kWh conversion × $0.001/kWh.
+
+This is not electricity cost. Charging is profitable whenever MOER is below about 0.97 kg/kWh, and
+there is no penalty for energy left unmet at departure; unmet energy just means less profit.
+
+1 A for one period is 208 V × 5 min = 0.017333 kWh (`A_PERS_TO_KWH`). In every episode, we checked
+that each EV's `energy_delivered` equals the sum of its simulator charging rates times this
+constant, to within 1e-6.
+
+## Data generators
+
+Both are bundled, with no download needed.
+
+- `RealTraceGenerator(site, period, sequential=True, seed=s)` replays historical ACN-Data sessions
+  for day `period_start + s` (from `data/evcharging/acn_data/*.csv.gz`). It keeps only claimed
+  sessions, i.e. ones with a user-entered energy request and estimated departure.
+- `GMMsTraceGenerator(site, period, seed=s)` samples synthetic sessions from a 30-component GMM
+  fitted to ACN-Data, together with the empirical daily counts and station usage.
+
+The default periods are Summer 2019 (May 1 – Aug 31), Fall 2019, Spring 2020 and Summer 2021.
+
+`env.reset(seed=s)` reseeds the generator (and `gmm.random_state` for GMM traces), and reruns give
+byte-identical metrics. Our runner builds a fresh env for each (policy, day). For each day it
+hashes the sessions (arrival, actual and estimated departure, requested kWh, station), the MOER
+array and the price arrays, and checks that the hash is the same for every policy. Session IDs are
+random `uuid4` values that don't affect anything, so they're left out of the hash.
+
+## Quirks
+
+1. **Day offset in real replay.** `get_event_queue()` builds sessions from `self.day` and then
+   advances the day before `reset()` loads MOER and sets the simulator clock. So sessions come from
+   day D, while MOER and the clock come from day D+1. Our prices are keyed to the session day D,
+   and our outputs record both days (`session_day`, `moer_sim_day`).
+2. **Timezone.** `to_la_dt` gives a UTC−07:53 offset, the usual pytz bug from
+   `replace(tzinfo=...)`. Our price code converts timestamps with `America/Los_Angeles` and indexes
+   by session date, so this doesn't affect it.
+3. **Unmet energy isn't reported.** Episodes end after the last departure, and the env never
+   reports unmet energy. We compute it from the EV objects (`requested_energy − energy_delivered`).
+
+## Solvers
+
+MOSEK is used for the projection (every step, every policy) and for MPC. SustainGym's `solve_mosek`
+only falls back to ECOS on `cp.SolverError`. A missing license raises `mosek.Error`, and ECOS doesn't
+ship with cvxpy 1.7.5, so without a license the env crashes. `evcharge/compat.py` replaces that
+function. It makes the same MOSEK call (`warm_start=True`), counts solver statuses, and raises an
+error instead of dropping into `pdb`.
+
+`--solver CLARABEL` works without a license. Greedy results are identical to MOSEK. SustainGym's
+MPC differs slightly (up to 1.2 kWh/day) because its LP has many optimal solutions; see
+`mpc_compatibility.md`.
