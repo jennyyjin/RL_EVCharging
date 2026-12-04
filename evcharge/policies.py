@@ -18,14 +18,22 @@ CostMPC
              + unmet_penalty * sum_i (demand_i - sum_tau e_i,tau)  (projected unmet, $)
              - eps_qc * sum_tau ((L - tau) / L) * E[tau]           (charge-sooner tie-break)
              + eps_es * sum_i,tau e_i,tau^2                        (equal-sharing tie-break)
-    where e_i,tau is kWh to EV i in interval t+tau and E[tau] = sum_i e_i,tau. The constraints are:
-        0 <= r <= 32 A; r = 0 after the *estimated* departure (an EV whose estimate has
-        already passed is assumed to stay 1 step, as in SustainGym's MPC);
+    where e_i,tau is kWh to EV i in interval t+tau and E[tau] = sum_i e_i,tau, and price[] is
+    the observed price *forecast* (prices_ahead; may be negative). The constraints are:
+        0 <= r <= 32 A; r = 0 after the planned departure, which is the *estimated* departure
+        minus `departure_margin` steps (an EV whose planned departure has already passed is
+        assumed to stay 1 step, as in SustainGym's MPC);
         sum_tau e_i,tau <= remaining demand_i; the three-phase SOC constraints at every tau.
     It applies the first step only. It sees only the current demands, estimated departures
     and the published tariff, which is the same information LLF and greedy get.
     Not modelled: the minimum-pilot constraint r_i(0) >= min pilot (handled by the env's
     feasible rounding), battery tail rampdown, and the demand charge.
+
+    Robust variant (departure_margin > 0, policy name 'mpc_robust'). 17% of drivers leave more
+    than 15 min before their estimate, and CostMPC loses energy on exactly those EVs because it
+    defers charging to cheaper intervals it will not get. Planning against an earlier deadline
+    hedges that risk at some energy-cost price. The margin is a single hyperparameter, chosen
+    on validation days (scripts/run_experiment.py --departure-margin-min).
 """
 from __future__ import annotations
 
@@ -58,14 +66,16 @@ class LLF:
 
 
 class CostMPC:
-    def __init__(self, env, lookahead: int = 144, eps_qc: float = 1e-4, eps_es: float = 1e-4):
+    def __init__(self, env, lookahead: int = 144, eps_qc: float = 1e-4, eps_es: float = 1e-4,
+                 departure_margin: int = 0):
         assert lookahead <= env.price_forecast_steps
-        self.env, self.L = env, lookahead
+        assert departure_margin >= 0
+        self.env, self.L, self.margin = env, lookahead, int(departure_margin)
         n, L = env.num_stations, lookahead
         kwh_per_unit = env.ACTION_SCALE_FACTOR * env.A_PERS_TO_KWH  # kWh per normalized unit per step
         self.traj = cp.Variable((n, L), nonneg=True)
         self.demands = cp.Parameter(n, nonneg=True)
-        self.prices = cp.Parameter(L, nonneg=True)
+        self.prices = cp.Parameter(L)  # signed: market prices can be negative
         self.mask = cp.Parameter((n, L), nonneg=True)
         e = self.traj * kwh_per_unit
         E = cp.sum(e, axis=0)
@@ -87,7 +97,7 @@ class CostMPC:
         d = observation['demands']
         self.demands.value = d.astype(float)
         self.prices.value = observation['prices_ahead'][:self.L].astype(float)
-        est = np.maximum(1, observation['est_departures']).astype(int)
+        est = np.maximum(1, observation['est_departures'] - self.margin).astype(int)
         est = np.where(d > 0, est, 0)
         mask = np.zeros((self.env.num_stations, self.L))
         for i in range(self.env.num_stations):
