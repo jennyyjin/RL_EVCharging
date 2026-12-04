@@ -3,9 +3,13 @@
 Changes relative to the parent class. Everything else (sessions, battery model,
 projection QP, simulator) is inherited unchanged.
 
-1. Electricity price. The observation adds
-   - 'price': the current interval's price ($/kWh), and
-   - 'prices_ahead': prices for the current and next K-1 intervals.
+1. Electricity price (see evcharge/prices.py). The observation adds
+   - 'price': the latest price known at the decision ($/kWh). For the TOU tariff this is the
+     current interval's price; for CAISO it is the last completed real-time interval.
+   - 'prices_ahead': the price *forecast* for the current and next K-1 intervals. For the
+     tariff this equals the tariff; for CAISO it is the published day-ahead price.
+   The reward always uses the *settlement* price (the tariff, or the CAISO real-time price),
+   which online policies never see in advance. Prices may be negative (CAISO).
    Prices are aligned to the *session* day. For replayed real traces SustainGym
    loads MOER and starts the simulator clock one day later (see docs/env_notes.md);
    we use the true session date instead, so weekday/weekend pricing matches when
@@ -51,7 +55,9 @@ class CostEVChargingEnv(EVChargingEnv):
         self.unmet_penalty = unmet_penalty  # $ per kWh unmet at departure
         self.rounding = rounding
         self.reward_mode = reward_mode
-        self.prices: np.ndarray | None = None
+        self.prices: np.ndarray | None = None          # settlement, (max_timestep + 1 + K,)
+        self.price_forecast: np.ndarray | None = None  # (max_timestep + 1, K)
+        self.price_observed: np.ndarray | None = None  # (max_timestep + 1,)
         self.price_day = None
 
         self._price_now = np.zeros(1, dtype=np.float32)
@@ -60,8 +66,8 @@ class CostEVChargingEnv(EVChargingEnv):
         self._obs['prices_ahead'] = self._prices_ahead
         self.observation_space = spaces.Dict({
             **self.observation_space.spaces,
-            'price': spaces.Box(0, np.inf, shape=(1,), dtype=np.float32),
-            'prices_ahead': spaces.Box(0, np.inf, shape=(price_forecast_steps,), dtype=np.float32),
+            'price': spaces.Box(-np.inf, np.inf, shape=(1,), dtype=np.float32),
+            'prices_ahead': spaces.Box(-np.inf, np.inf, shape=(price_forecast_steps,), dtype=np.float32),
         })
         self._cost_breakdown: dict[str, float] = {}
         self._setup_network_arrays()
@@ -122,14 +128,17 @@ class CostEVChargingEnv(EVChargingEnv):
         if sequential_real:
             gen.set_seed(seed)  # same call the parent makes; selects the session day
             session_day = gen.day.date()
-        self.prices = None
+        self.prices = self.price_forecast = self.price_observed = None
         super().reset(seed=seed, options=options)
         if not sequential_real:
             session_day = gen.day.date()  # GMM: synthetic sessions; use the sampled MOER day
-        self.price_day = session_day
-        self.prices = self.price_model.series(session_day, self.max_timestep + self.price_forecast_steps + 1)
+        self.session_day = session_day
+        ep = self.price_model.episode(session_day, self.max_timestep + 1, self.price_forecast_steps)
+        self.price_day = ep.price_day
+        self.prices, self.price_forecast, self.price_observed = ep.settlement, ep.forecast, ep.observed
         self._setup_network_arrays()
         self._departed: set[int] = set()
+        self.rounding_stats = {'n_floor_infeasible_fixups': 0, 'n_reclaim_increments': 0}
         self._cost_breakdown = {'energy_cost': 0.0, 'unmet_penalty': 0.0,
                                 'unmet_kwh_at_departure': 0.0, 'delivered_kwh': 0.0}
         return self._get_observation(), self._get_info()
@@ -137,8 +146,8 @@ class CostEVChargingEnv(EVChargingEnv):
     def _get_observation(self) -> dict[str, np.ndarray]:
         obs = super()._get_observation()
         if self.prices is not None:
-            self._price_now[0] = self.prices[self.t]
-            self._prices_ahead[:] = self.prices[self.t:self.t + self.price_forecast_steps]
+            self._price_now[0] = self.price_observed[self.t]
+            self._prices_ahead[:] = self.price_forecast[self.t]
         return obs
 
     # ---------- reward ----------

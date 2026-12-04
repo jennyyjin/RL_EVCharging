@@ -7,3 +7,4 @@ __pycache__/
 mosek/
 # Scratch outputs (curated results live in results/)
 results/scratch/
+data/caiso/raw/

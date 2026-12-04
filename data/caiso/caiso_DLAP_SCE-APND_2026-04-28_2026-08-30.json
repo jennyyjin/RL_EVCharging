@@ -1,0 +1,33 @@
+{
+  "node": "DLAP_SCE-APND",
+  "start": "2026-04-28",
+  "end": "2026-08-30",
+  "reports": {
+    "DAM": {
+      "queryname": "PRC_LMP",
+      "version": 12,
+      "market_run_id": "DAM"
+    },
+    "RTM": {
+      "queryname": "PRC_INTVL_LMP",
+      "version": 3,
+      "market_run_id": "RTM"
+    }
+  },
+  "downloaded_utc": "2026-12-03T09:28:18+00:00",
+  "source": "https://oasis.caiso.com/oasisapi/SingleZip",
+  "checks": {
+    "DAM": {
+      "n_rows": 3000,
+      "missing_days": [],
+      "partial_days": {},
+      "n_duplicate_intervals": 0
+    },
+    "RTM": {
+      "n_rows": 36000,
+      "missing_days": [],
+      "partial_days": {},
+      "n_duplicate_intervals": 0
+    }
+  }
+}
