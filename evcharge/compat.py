@@ -89,6 +89,17 @@ def install_solver(name: str = 'MOSEK') -> None:
     U.solve_mosek = E.solve_mosek = B.solve_mosek = _solve
 
 
+def default_solver() -> str:
+    """MOSEK if it is installed *and* licensed, else CLARABEL (free, bundled with cvxpy)."""
+    if 'MOSEK' in cp.installed_solvers():
+        try:
+            check_mosek_license()
+            return 'MOSEK'
+        except RuntimeError:
+            pass
+    return 'CLARABEL'
+
+
 def check_mosek_license() -> None:
     """Fail fast, with a clear message, if MOSEK cannot find a license. Never prints the license."""
     x = cp.Variable(1)
