@@ -1,4 +1,4 @@
-# Exact environment used for milestone-3 results (Python 3.10, macOS arm64). Regenerate: uv pip freeze
+# Exact environment used for the reported results (Python 3.10, macOS arm64). Regenerate: uv pip freeze
 acnportal==0.3.3
 certifi==2026.10.23
 cffi==2.1.1

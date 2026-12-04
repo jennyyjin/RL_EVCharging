@@ -1,4 +1,4 @@
-"""Checks for the milestone-3 pipeline: prices, env reuse, RL encoding, oracle bound, robust MPC.
+"""Pipeline checks: prices, env reuse, RL encoding, oracle bound, robust MPC.
 
 Run with: .venv/bin/python -m pytest -q tests      (or: .venv/bin/python tests/test_pipeline.py)
 CAISO tests are skipped if data/caiso has not been downloaded (scripts/fetch_caiso_prices.py).

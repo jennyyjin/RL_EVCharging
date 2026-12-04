@@ -4,7 +4,7 @@ sustaingym[evcharging]==0.1.7
 setuptools<81
 # sustaingym.algorithms.base imports tqdm but sustaingym does not declare it.
 tqdm
-# Milestone 3: RL (PPO with action masking). SB3 2.3.x is the last series that supports
+# RL (PPO with action masking). SB3 2.3.x is the last series that supports
 # gymnasium 0.28, which sustaingym 0.1.7 pins.
 torch
 stable-baselines3==2.3.2

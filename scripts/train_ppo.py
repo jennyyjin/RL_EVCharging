@@ -31,8 +31,9 @@ val_curve.csv, monitor.csv (training episodes; reward is scaled, but the dollar 
 energy_cost_usd / unmet_kwh / total_cost_usd are unscaled).
 
 Example:
-    python scripts/train_ppo.py --price caiso --timesteps 1500000 --n-envs 8 --seed 0 \\
-        --solver CLARABEL --out results/ppo/caiso_lam1_seed0
+    python scripts/train_ppo.py --arch shared --price caiso --unmet-penalty 1.0 --timesteps 1500000 \\
+        --n-envs 6 --n-steps 1152 --batch-size 1152 --lr 1e-4 --eval-every 150000 --seed 0 \\
+        --solver CLARABEL --out results/ppo/shared_caiso_lam1_seed0
 """
 from __future__ import annotations
 

@@ -1,9 +1,10 @@
 #!/usr/bin/env python
 """Paper figures from saved runs. Does not re-simulate.
 
-    python scripts/make_figures.py --test results/m3/caiso_test results/m3/caiso_test_ppo_seed* \\
-        --sweep results/m3/caiso_test results/m3/caiso_test_lam* --ppo-runs results/ppo/shared_caiso_* \\
-        --val results/m3/caiso_val_base results/m3/caiso_val_robust120 --out figures
+    python scripts/make_figures.py --test results/eval/caiso_test results/eval/caiso_test_ppo_lam1_seed0 \\
+        --sweep results/eval/caiso_test results/eval/caiso_test_lam* --ppo-runs results/ppo/shared_caiso_* \\
+        --val results/eval/caiso_val_base results/eval/caiso_val_robust120 --out figures
+    (docs/methods.md lists the exact invocation used for the paper figures)
 
 Figures (PDF for the paper, PNG for quick viewing):
   paired_diff      per-day difference vs greedy on the test days, total cost and unmet energy
