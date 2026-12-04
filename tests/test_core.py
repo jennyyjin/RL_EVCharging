@@ -10,7 +10,7 @@ from evcharge import compat  # noqa: E402
 import numpy as np  # noqa: E402
 
 warnings.filterwarnings('ignore')
-compat.install_solver('MOSEK' if 'MOSEK' in __import__('cvxpy').installed_solvers() else 'CLARABEL')
+compat.install_solver(compat.default_solver())
 
 from sustaingym.envs.evcharging import RealTraceGenerator  # noqa: E402
 

@@ -13,14 +13,21 @@ Environments
                  penalty, and feasible rounding (see evcharge/env.py)
 
 Policies
-  greedy    SustainGym GreedyAlgorithm (max pilot to every EV with demand)
-  llf       acnportal (ACN-Sim) least-laxity-first, using estimated departures
-  mpc       SustainGym MPC (profit - carbon objective, horizon --lookahead)
-  mpc_cost  evcharge.policies.CostMPC (price + unmet penalty objective; --env cost only)
+  greedy      SustainGym GreedyAlgorithm (max pilot to every EV with demand)
+  llf         acnportal (ACN-Sim) least-laxity-first, using estimated departures
+  mpc         SustainGym MPC (profit - carbon objective, horizon --lookahead)
+  mpc_cost    evcharge.policies.CostMPC (price-forecast + unmet penalty objective; --env cost only)
+  mpc_robust  CostMPC planning against (estimated departure - --departure-margin-min)
+  ppo         trained MaskablePPO policy from --ppo-model (scripts/train_ppo.py)
+  oracle      perfect-foresight schedule (actual departures, realised prices): a reference,
+              NOT an online policy. Also records the relaxed lower bound on total cost.
+
+Days: --seeds (seed s = period start + s) or --split train|val|test (evcharge/splits.py).
 
 Examples:
     python scripts/run_experiment.py --env default --policies greedy mpc --seeds 0
-    python scripts/run_experiment.py --env cost --policies greedy llf mpc_cost --seeds 0 1 2
+    python scripts/run_experiment.py --env cost --price caiso --split val --workers 8 \
+        --policies greedy llf mpc_cost oracle --solver CLARABEL --out results/scratch/val
 """
 from __future__ import annotations
 
@@ -48,8 +55,10 @@ from sustaingym.envs.evcharging import (  # noqa: E402
     EVChargingEnv, GMMsTraceGenerator, RealTraceGenerator)
 
 from evcharge.env import CostEVChargingEnv  # noqa: E402
+from evcharge.oracle import OraclePolicy  # noqa: E402
 from evcharge.policies import LLF, CostMPC  # noqa: E402
 from evcharge.prices import PRICE_MODELS  # noqa: E402
+from evcharge import splits  # noqa: E402
 
 E = EVChargingEnv  # unit constants live on the class
 STEPS_PER_DAY = 288
@@ -78,9 +87,20 @@ def make_policy(name: str, env, args):
         return LLF(env)
     if name == 'mpc':
         return MPC(env, lookahead=args.lookahead)
+    if name in ('mpc_cost', 'mpc_robust', 'oracle', 'ppo'):
+        assert isinstance(env, CostEVChargingEnv), f'{name} requires --env cost'
     if name == 'mpc_cost':
-        assert isinstance(env, CostEVChargingEnv), 'mpc_cost requires --env cost'
         return CostMPC(env, lookahead=args.cost_lookahead)
+    if name == 'mpc_robust':
+        assert args.departure_margin_min % 5 == 0 and args.departure_margin_min > 0, \
+            'mpc_robust needs --departure-margin-min, a positive multiple of 5'
+        return CostMPC(env, lookahead=args.cost_lookahead, departure_margin=args.departure_margin_min // 5)
+    if name == 'oracle':
+        return OraclePolicy(env)
+    if name == 'ppo':
+        assert args.ppo_model, 'ppo requires --ppo-model <training output dir>'
+        from evcharge.rl import PPOPolicy
+        return PPOPolicy(env, args.ppo_model, checkpoint=args.ppo_checkpoint)
     raise ValueError(name)
 
 
@@ -92,7 +112,8 @@ def input_signature(env) -> str:
     h.update(np.ascontiguousarray(env.moer).tobytes())
     h.update(str(env.data_generator.day).encode())
     if isinstance(env, CostEVChargingEnv):
-        h.update(np.ascontiguousarray(env.prices).tobytes())
+        for a in (env.prices, env.price_forecast, env.price_observed):
+            h.update(np.ascontiguousarray(a).tobytes())
     return h.hexdigest()[:16]
 
 
@@ -133,7 +154,8 @@ def run_episode(policy_name: str, seed: int, args) -> tuple[dict, list[dict], li
             'moer_kg_per_kwh': float(env.moer[t, 0]),
         }
         if cost_env:
-            row['price_usd_per_kwh'] = float(env.prices[t])
+            row['price_usd_per_kwh'] = float(env.prices[t])  # settlement
+            row['price_forecast_usd_per_kwh'] = float(env.price_forecast[t, 0])  # what policies saw
         if policy_name == 'llf' and cost_env and env.rounding == 'feasible' and policy.last_rates_A.sum() > 0:
             llf_steps += 1
             llf_modified += not np.allclose(env.last_pilots_A, policy.last_rates_A, atol=1e-6)
@@ -167,7 +189,11 @@ def run_episode(policy_name: str, seed: int, args) -> tuple[dict, list[dict], li
         'site': args.site, 'period': args.period, 'session_day': session_day,
         'moer_sim_day': str(env.data_generator.day.date()) if args.generator == 'real' else 'n/a',
         'input_hash': sig, 'solver': compat.STATS.solver,
-        'lookahead': {'mpc': args.lookahead, 'mpc_cost': args.cost_lookahead}.get(policy_name),
+        'lookahead': {'mpc': args.lookahead, 'mpc_cost': args.cost_lookahead,
+                      'mpc_robust': args.cost_lookahead}.get(policy_name),
+        'departure_margin_min': args.departure_margin_min if policy_name == 'mpc_robust' else 0,
+        'uses_future_information': policy_name == 'oracle',
+        'split': splits.split_of_seed(seed) if args.generator == 'real' and args.period == splits.PERIOD else 'n/a',
         'steps': steps, 'terminated': bool(terminated), 'truncated': bool(truncated),
         'reset_s': reset_s, 'episode_s': loop_s,
         'n_evs': n_evs, 'requested_kwh': requested, 'delivered_kwh': delivered, 'unmet_kwh': unmet,
@@ -202,6 +228,15 @@ def run_episode(policy_name: str, seed: int, args) -> tuple[dict, list[dict], li
         if policy_name == 'llf':
             out['llf_steps_modified_by_env'] = llf_modified
             out['llf_steps_charging'] = llf_steps
+        if policy_name == 'ppo':
+            out['ppo_model'] = args.ppo_model
+            out['ppo_checkpoint_timesteps'] = policy.num_timesteps
+        if policy_name == 'oracle':
+            sol = policy.solution
+            out['offline_status'] = sol.status
+            out['offline_lower_bound_usd'] = sol.lower_bound_usd
+            out['offline_plan_energy_cost_usd'] = sol.energy_cost_usd
+            out['offline_plan_unmet_kwh'] = sol.unmet_kwh
     check_invariants(out)
     env.close()
     return out, ev_rows, step_rows
@@ -228,9 +263,28 @@ def check_invariants(row: dict) -> None:
             assert row['n_violation_steps'] == 0, 'feasible rounding produced a network violation'
 
 
+def _init_worker(solver: str) -> None:
+    warnings.filterwarnings('ignore')  # SustainGym also silences warnings when verbose=0
+    compat.install_solver(solver)
+    try:
+        import torch
+        torch.set_num_threads(1)  # one episode per process; avoid oversubscribing cores
+    except ImportError:
+        pass
+
+
+def _report(row: dict) -> None:
+    cost = f" cost=${row['energy_cost_usd']:.2f} $/kWh={row['avg_price_paid_usd_per_kwh']:.4f}" \
+        if 'energy_cost_usd' in row else f" return={row['return']:.4f}"
+    print(f"seed={row['seed']} {row['policy']:10s} day={row['session_day']} evs={row['n_evs']:3d} "
+          f"delivered={row['delivered_kwh']:.1f}/{row['requested_kwh']:.1f} kWh "
+          f"unmet={row['unmet_kwh']:.1f}{cost} viol_steps={row['n_violation_steps']} "
+          f"t={row['episode_s']:.1f}s", flush=True)
+
+
 def env_versions() -> dict:
     pkgs = ['sustaingym', 'acnportal', 'cvxpy', 'Mosek', 'clarabel', 'numpy', 'pandas',
-            'scikit-learn', 'gymnasium']
+            'scikit-learn', 'gymnasium', 'torch', 'stable-baselines3', 'sb3-contrib']
     out = {'python': sys.version.split()[0], 'platform': platform.platform()}
     for p in pkgs:
         try:
@@ -251,7 +305,7 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--env', choices=['default', 'cost'], default='cost')
     p.add_argument('--policies', nargs='+', default=['greedy', 'llf', 'mpc_cost'],
-                   choices=['greedy', 'llf', 'mpc', 'mpc_cost'])
+                   choices=['greedy', 'llf', 'mpc', 'mpc_cost', 'mpc_robust', 'ppo', 'oracle'])
     p.add_argument('--generator', choices=['real', 'gmm'], default='real',
                    help='real = replay bundled historical ACN-Data sessions (sequential days); '
                         'gmm = synthetic sessions sampled from SustainGym\'s bundled GMM fitted to ACN-Data')
@@ -260,6 +314,13 @@ def main() -> None:
                    help='"Summer 2019", "Fall 2019", "Spring 2020" or "Summer 2021"')
     p.add_argument('--seeds', nargs='+', type=int, default=[0],
                    help='real: seed s replays day (period start + s); gmm: RNG seed')
+    p.add_argument('--split', choices=sorted(splits.SPLITS),
+                   help=f'use all days of a date split of "{splits.PERIOD}" instead of --seeds')
+    p.add_argument('--departure-margin-min', type=int, default=0,
+                   help='mpc_robust: plan against estimated departure minus this many minutes')
+    p.add_argument('--ppo-model', help='ppo: training output directory (scripts/train_ppo.py)')
+    p.add_argument('--ppo-checkpoint', default='best_model.zip')
+    p.add_argument('--workers', type=int, default=1, help='parallel processes, one episode each')
     p.add_argument('--lookahead', type=int, default=12, help='SustainGym MPC horizon, 5-min steps (<= 36)')
     p.add_argument('--cost-lookahead', type=int, default=144, help='CostMPC horizon, 5-min steps (144 = 12 h)')
     p.add_argument('--moer-forecast-steps', type=int, default=36)
@@ -271,21 +332,34 @@ def main() -> None:
     p.add_argument('--out', default='results/scratch/run')
     args = p.parse_args()
 
-    warnings.filterwarnings('ignore')  # SustainGym also silences warnings when verbose=0
-    compat.install_solver(args.solver)
+    if args.split:
+        assert args.generator == 'real' and args.period == splits.PERIOD, \
+            f'--split needs --generator real --period "{splits.PERIOD}"'
+        args.seeds = splits.split_seeds(args.split)
+    _init_worker(args.solver)
     os.makedirs(args.out, exist_ok=True)
 
+    jobs = [(pol, seed) for seed in args.seeds for pol in args.policies]
+    results = {}
+    if args.workers > 1:
+        import multiprocessing as mp
+        from concurrent.futures import ProcessPoolExecutor
+        os.environ.setdefault('PYTHONWARNINGS', 'ignore')  # spawned workers re-import acnportal
+        with ProcessPoolExecutor(args.workers, mp_context=mp.get_context('spawn'),
+                                 initializer=_init_worker, initargs=(args.solver,)) as ex:
+            futs = {ex.submit(run_episode, pol, seed, args): (pol, seed) for pol, seed in jobs}
+            for fut in futs:  # iterate in submission order; collect each result
+                results[futs[fut]] = fut.result()
+                _report(results[futs[fut]][0])
+    else:
+        for job in jobs:
+            results[job] = run_episode(*job, args)
+            _report(results[job][0])
+
     rows, ev_rows, step_rows = [], [], []
-    for seed in args.seeds:
-        for pol in args.policies:
-            row, evs, steps = run_episode(pol, seed, args)
-            rows.append(row); ev_rows += evs; step_rows += steps
-            cost = f" cost=${row['energy_cost_usd']:.2f} $/kWh={row['avg_price_paid_usd_per_kwh']:.4f}" \
-                if 'energy_cost_usd' in row else f" return={row['return']:.4f}"
-            print(f"seed={seed} {pol:8s} day={row['session_day']} evs={row['n_evs']:3d} "
-                  f"delivered={row['delivered_kwh']:.1f}/{row['requested_kwh']:.1f} kWh "
-                  f"unmet={row['unmet_kwh']:.1f}{cost} viol_steps={row['n_violation_steps']} "
-                  f"t={row['episode_s']:.1f}s", flush=True)
+    for job in jobs:  # deterministic output order regardless of completion order
+        row, evs, steps = results[job]
+        rows.append(row); ev_rows += evs; step_rows += steps
 
     df = pd.DataFrame(rows)
     per_seed = df.groupby('seed')['input_hash'].nunique()
