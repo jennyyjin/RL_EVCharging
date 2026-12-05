@@ -38,15 +38,20 @@ STYLE = {  # label: (colour, marker, linestyle)
     'PPO': ('#257de0', 'o', '-'),
     'CostMPC': ('#f47230', 's', '-'),
     'Robust MPC': ('#00b894', 'D', '-'),
+    'Stochastic MPC': ('#8e44c9', '*', '-'),
+    'Greedy + rampdown': ('#4d4d4d', '>', '-.'),
     'Greedy': ('#4d4d4d', '^', '-'),
     'LLF': ('#9c9c9c', 'v', '-'),
     'SustainGym MPC': ('#b3b3b3', 'x', ':'),
     'Oracle': ('#4d4d4d', 'P', '--'),
 }
-ORDER = ['Greedy', 'LLF', 'SustainGym MPC', 'CostMPC', 'Robust MPC', 'PPO', 'Oracle']
+ORDER = ['Greedy', 'Greedy + rampdown', 'LLF', 'SustainGym MPC', 'CostMPC', 'Robust MPC', 'PPO',
+         'Stochastic MPC', 'Oracle']
 NAMES = {'greedy': 'Greedy', 'llf': 'LLF', 'mpc': 'SustainGym MPC', 'mpc_cost': 'CostMPC',
-         'mpc_robust': 'Robust MPC', 'ppo': 'PPO', 'oracle': 'Oracle'}
+         'mpc_robust': 'Robust MPC', 'ppo': 'PPO', 'oracle': 'Oracle',
+         'greedy_rd': 'Greedy + rampdown', 'mpc_stoch': 'Stochastic MPC'}  # mpc_stoch_nord: tables only
 KW_PER_A = 208 / 1000
+LAMBDA_FREE = ('Greedy', 'Greedy + rampdown', 'LLF')  # actions do not depend on the penalty
 
 plt.rcParams.update({
     'font.size': 8, 'axes.titlesize': 8.5, 'axes.labelsize': 8, 'xtick.labelsize': 7.5, 'ytick.labelsize': 7.5,
@@ -127,47 +132,45 @@ def fig_frontier(ep: pd.DataFrame, out: Path) -> None:
     """Energy cost vs unmet energy, one point per (policy, penalty).
 
     Greedy and LLF ignore the penalty, so they are single points. SustainGym MPC has no penalty
-    parameter and is left out. Labels: a legend for identity; λ is printed only at the two ends of each
-    multi-penalty line, because the intermediate points (λ = 0.25, 0.5, in order) overlap.
+    parameter and is left out. Identity is in a legend outside the axes. Per-point λ labels would
+    overlap (the lines' ends cluster), so a note says that every line runs from λ = 1 (upper left)
+    to λ = 0.1 (lower right), through 0.5 and 0.25 in order.
     """
     d = (ep[ep.policy != 'mpc'].groupby(['name', 'unmet_penalty_per_kwh'])[['energy_cost_usd', 'unmet_kwh']]
          .mean().reset_index())
-    fig, ax = plt.subplots(figsize=(3.4, 2.8))
+    fig, ax = plt.subplots(figsize=(5.0, 2.8))
     for n in ORDER:
         x = d[d.name == n].sort_values('unmet_penalty_per_kwh')
         if x.empty:
             continue
         c, mk, ls = STYLE[n]
         same_point = len(x[['unmet_kwh', 'energy_cost_usd']].round(6).drop_duplicates()) == 1
-        if same_point and x.unmet_penalty_per_kwh.nunique() > 1 and n not in ('Greedy', 'LLF'):
+        if same_point and x.unmet_penalty_per_kwh.nunique() > 1 and n not in LAMBDA_FREE:
             # identical behaviour at every penalty (e.g. PPO that learned greedy): one point
             lams = ', '.join(f'{v:g}' for v in x.unmet_penalty_per_kwh)
             ax.plot(x.unmet_kwh.iloc[:1], x.energy_cost_usd.iloc[:1], marker=mk, color=c, ms=6, ls='none',
                     label=f'{n} (λ={lams})')
             continue
-        if x.unmet_penalty_per_kwh.nunique() > 1 and n not in ('Greedy', 'LLF'):
+        if x.unmet_penalty_per_kwh.nunique() > 1 and n not in LAMBDA_FREE:
             ax.plot(x.unmet_kwh, x.energy_cost_usd, ls=ls, marker=mk, color=c, ms=4.5,
                     mfc='white' if n == 'Oracle' else c, label=n)
-            pts = x.iloc[[0, -1]]
-            for _, r in pts.iterrows():
-                ax.annotate(f'λ={r.unmet_penalty_per_kwh:g}', (r.unmet_kwh, r.energy_cost_usd),
-                            xytext=(-4, -3), textcoords='offset points', ha='right', va='top',
-                            fontsize=6, color=TEXT2)
         else:  # actions do not depend on λ (greedy, LLF), or a single run: one point
             x = x.mean(numeric_only=True).to_frame().T
             ax.plot(x.unmet_kwh, x.energy_cost_usd, marker=mk, color=c, ms=6, ls='none',
-                    label=n + (' (any λ)' if n in ('Greedy', 'LLF') else ''))
+                    label=n + (' (any λ)' if n in LAMBDA_FREE else ''))
     ax.set_xlabel('Unmet energy (kWh/day)')
     ax.set_ylabel('Energy cost ($/day)')
     ax.set_title('Cost-service trade-off on test days', loc='left', color=TEXT)
-    ax.legend(fontsize=6.5, loc='upper right')
+    ax.text(0.98, 0.98, 'Each line: λ = 1 (upper left)\nto λ = 0.1 (lower right)', transform=ax.transAxes,
+            ha='right', va='top', fontsize=6.5, color=TEXT2)
+    ax.legend(fontsize=6.5, loc='upper left', bbox_to_anchor=(1.02, 1.0), borderaxespad=0)
     save(fig, out, 'frontier')
 
 
 def drop_if_same_as_greedy(df: pd.DataFrame, key, value: str, fig: str) -> list[str]:
     """Policies to draw in a per-day figure. PPO is left out (with a printed note) when its values
     equal greedy's everywhere, because its line would sit exactly on top of greedy's."""
-    pols = ['greedy', 'mpc_cost', 'mpc_robust', 'ppo']
+    pols = ['greedy', 'mpc_cost', 'mpc_robust', 'ppo', 'mpc_stoch']
     g = df[df.policy == 'greedy'].groupby(key)[value].mean()
     q = df[df.policy == 'ppo'].groupby(key)[value].mean()
     if not q.empty and q.index.equals(g.index) and np.allclose(q.values, g.values, atol=1e-9):

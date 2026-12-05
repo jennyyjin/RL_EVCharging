@@ -24,6 +24,8 @@ import numpy as np
 import pandas as pd
 
 KWH_PER_A_PERIOD = 208 * 5 / 60 / 1000
+READABLE = {'greedy_rd': 'greedy + rampdown', 'mpc_stoch': 'stochastic MPC',
+            'mpc_stoch_nord': 'stochastic MPC, no rampdown'}
 
 
 def label(row) -> str:
@@ -31,6 +33,8 @@ def label(row) -> str:
         return f'mpc_robust ({int(row.departure_margin_min)} min)'
     if row.policy == 'oracle':
         return 'oracle (perfect foresight)'
+    if row.policy in READABLE:
+        return READABLE[row.policy]
     if row.policy == 'ppo' and isinstance(row.get('ppo_model'), str):
         return f"ppo [{row.ppo_model.rstrip('/').split('/')[-1]}]"
     return row.policy
