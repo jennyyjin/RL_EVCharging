@@ -8,6 +8,14 @@ into evaluation.
   val         2019-07-01 .. 2019-07-31   (31 days)  PPO checkpoint selection; MPC margin tuning
   test        2019-08-01 .. 2019-08-31   (31 days)  final comparison, touched once
 
+Fall 2019 hold-out (added after the August test results were seen, to get more evaluation days
+for policies that were already frozen; nothing is trained or tuned on it):
+
+  holdout     2019-09-01 .. 2019-12-04   (92 days)  Fall 2019, period "Fall 2019"
+              excluding 2019-11-02 .. 11-04: their price episodes need 2026-11-01, the DST
+              fall-back day (25 h), which CAISOPrice skips. Dec 5 onward has no prices yet
+              (prices were downloaded on 2026-12-04).
+
 With RealTraceGenerator(site, 'Summer 2019', sequential=True), seed s replays day
 2019-05-01 + s, so each split is a contiguous range of seeds.
 """
@@ -24,9 +32,29 @@ SPLITS = {
 }
 
 
+HOLDOUT_PERIOD = 'Fall 2019'
+HOLDOUT_START = date(2019, 9, 1)  # period start of "Fall 2019": seed s replays HOLDOUT_START + s
+HOLDOUT_RANGE = (date(2019, 9, 1), date(2019, 12, 4))
+HOLDOUT_EXCLUDE = (date(2019, 11, 2), date(2019, 11, 3), date(2019, 11, 4))
+HOLDOUT_PRICE_FILE = 'data/caiso/caiso_DLAP_SCE-APND_2026-08-28_2026-12-04.csv'
+
+
+def holdout_seeds() -> list[int]:
+    from datetime import timedelta
+    start, end = HOLDOUT_RANGE
+    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    return [(d - HOLDOUT_START).days for d in days if d not in HOLDOUT_EXCLUDE]
+
+
 def split_seeds(name: str) -> list[int]:
+    if name == 'holdout':
+        return holdout_seeds()
     start, end = SPLITS[name]
     return list(range((start - PERIOD_START).days, (end - PERIOD_START).days + 1))
+
+
+def split_period(name: str) -> str:
+    return HOLDOUT_PERIOD if name == 'holdout' else PERIOD
 
 
 def seed_to_date(seed: int) -> date:

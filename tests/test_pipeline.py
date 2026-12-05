@@ -7,6 +7,7 @@ import os
 import sys
 import warnings
 from datetime import date, timedelta
+from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 from evcharge import compat  # noqa: E402
@@ -107,6 +108,28 @@ def test_caiso_covers_every_split_day():
 
 
 # ---------------- environment ----------------
+HOLDOUT_PRICES = Path(splits.HOLDOUT_PRICE_FILE)
+if not HOLDOUT_PRICES.is_absolute():
+    HOLDOUT_PRICES = Path(__file__).resolve().parents[1] / HOLDOUT_PRICES
+
+
+def test_holdout_days_are_fall_2019_and_disjoint_from_summer():
+    seeds = splits.holdout_seeds()
+    days = [splits.HOLDOUT_START + timedelta(days=s) for s in seeds]
+    assert len(days) == len(set(days)) == 92
+    assert days[0] == date(2019, 9, 1) and days[-1] == date(2019, 12, 4)
+    assert not set(splits.HOLDOUT_EXCLUDE) & set(days)
+    summer_end = max(e for _, e in splits.SPLITS.values())
+    assert min(days) > summer_end
+
+
+@pytest.mark.skipif(not HOLDOUT_PRICES.exists(), reason='Fall CAISO data not downloaded')
+def test_caiso_covers_every_holdout_day():
+    pm = CAISOPrice(HOLDOUT_PRICES)
+    for s in splits.holdout_seeds():
+        pm.episode(splits.HOLDOUT_START + timedelta(days=s), STEPS_PER_DAY + 1, 144)  # raises if missing
+
+
 def test_reused_env_replays_like_fresh_env():
     reused = make_env()
     for s in (3, 10):

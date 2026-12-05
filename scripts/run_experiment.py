@@ -79,7 +79,9 @@ def make_env(args, seed: int) -> EVChargingEnv:
     if args.env == 'default':
         return EVChargingEnv(gen, moer_forecast_steps=args.moer_forecast_steps,
                              project_action_in_env=True, verbose=0)
-    return CostEVChargingEnv(gen, PRICE_MODELS[args.price](),
+    price_model = (PRICE_MODELS[args.price](args.price_file) if args.price_file
+                   else PRICE_MODELS[args.price]())
+    return CostEVChargingEnv(gen, price_model,
                              price_forecast_steps=args.price_forecast_steps,
                              unmet_penalty=args.unmet_penalty, rounding=args.rounding,
                              moer_forecast_steps=args.moer_forecast_steps)
@@ -204,7 +206,8 @@ def run_episode(policy_name: str, seed: int, args) -> tuple[dict, list[dict], li
                       'mpc_stoch_nord': args.cost_lookahead}.get(policy_name),
         'departure_margin_min': args.departure_margin_min if policy_name == 'mpc_robust' else 0,
         'uses_future_information': policy_name == 'oracle',
-        'split': splits.split_of_seed(seed) if args.generator == 'real' and args.period == splits.PERIOD else 'n/a',
+        'split': (splits.split_of_seed(seed) if args.generator == 'real' and args.period == splits.PERIOD
+                  else 'holdout' if args.split == 'holdout' else 'n/a'),
         'steps': steps, 'terminated': bool(terminated), 'truncated': bool(truncated),
         'reset_s': reset_s, 'episode_s': loop_s,
         'n_evs': n_evs, 'requested_kwh': requested, 'delivered_kwh': delivered, 'unmet_kwh': unmet,
@@ -326,8 +329,9 @@ def main() -> None:
                    help='"Summer 2019", "Fall 2019", "Spring 2020" or "Summer 2021"')
     p.add_argument('--seeds', nargs='+', type=int, default=[0],
                    help='real: seed s replays day (period start + s); gmm: RNG seed')
-    p.add_argument('--split', choices=sorted(splits.SPLITS),
-                   help=f'use all days of a date split of "{splits.PERIOD}" instead of --seeds')
+    p.add_argument('--split', choices=sorted(splits.SPLITS) + ['holdout'],
+                   help=f'use all days of a date split of "{splits.PERIOD}" instead of --seeds; '
+                        f'holdout = the Fall 2019 hold-out days (sets --period and the CAISO price file)')
     p.add_argument('--departure-margin-min', type=int, default=0,
                    help='mpc_robust: plan against estimated departure minus this many minutes')
     p.add_argument('--ppo-model', help='ppo: training output directory (scripts/train_ppo.py)')
@@ -337,6 +341,7 @@ def main() -> None:
     p.add_argument('--cost-lookahead', type=int, default=144, help='CostMPC horizon, 5-min steps (144 = 12 h)')
     p.add_argument('--moer-forecast-steps', type=int, default=36)
     p.add_argument('--price', choices=sorted(PRICE_MODELS), default='tou')
+    p.add_argument('--price-file', help='caiso: price CSV from scripts/fetch_caiso_prices.py (default: the Summer one)')
     p.add_argument('--price-forecast-steps', type=int, default=144)
     p.add_argument('--unmet-penalty', type=float, default=1.0, help='$ per kWh unmet at departure')
     p.add_argument('--rounding', choices=['feasible', 'sustaingym'], default='feasible')
@@ -344,10 +349,18 @@ def main() -> None:
     p.add_argument('--out', default='results/scratch/run')
     args = p.parse_args()
 
-    if args.split:
+    if args.split == 'holdout':
+        assert args.generator == 'real', '--split holdout needs --generator real'
+        args.period = splits.HOLDOUT_PERIOD
+        if args.price == 'caiso' and not args.price_file:
+            args.price_file = splits.HOLDOUT_PRICE_FILE
+        args.seeds = splits.split_seeds(args.split)
+    elif args.split:
         assert args.generator == 'real' and args.period == splits.PERIOD, \
             f'--split needs --generator real --period "{splits.PERIOD}"'
         args.seeds = splits.split_seeds(args.split)
+    if args.price_file:
+        assert args.price == 'caiso', '--price-file only applies to --price caiso'
     _init_worker(args.solver)
     os.makedirs(args.out, exist_ok=True)
 
