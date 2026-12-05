@@ -5,8 +5,10 @@
 #   3. test (August), CAISO, lambda = $1/kWh: all baselines + oracle
 #   4. test, CAISO, unmet-penalty sweep (cost-service frontier)
 #   5. test, TOU tariff (secondary price setting)
+#   6. greedy + rampdown and the stochastic MPC (departure model fitted on train): validation
+#      check, then every test setting above. Nothing in step 6 is tuned on validation.
 # PPO is trained separately (scripts/train_ppo.py) and evaluated on test with run_experiment.py.
-# Usage: scripts/run_baselines.sh [workers]      (about 2.5 h with 4 workers on CLARABEL)
+# Usage: scripts/run_baselines.sh [workers]      (about 3.5 h with 4 workers on CLARABEL)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 PY=.venv/bin/python
@@ -48,4 +50,14 @@ done
 
 # 5. TOU tariff
 $RUN --price tou --split test --policies greedy llf mpc_cost $ROBUST oracle $MARGIN --out $R/tou_test
+
+# 6. rampdown + stochastic MPC
+NEW="greedy greedy_rd mpc_stoch mpc_stoch_nord"
+$RUN --price caiso --split val --policies $NEW --out $R/caiso_val_stoch
+$RUN --price caiso --split val --unmet-penalty 0.1 --policies $NEW --out $R/caiso_val_lam0.1_stoch
+$RUN --price caiso --split test --policies greedy_rd mpc_stoch mpc_stoch_nord --out $R/caiso_test_stoch
+for L in 0.1 0.25 0.5; do
+  $RUN --price caiso --split test --unmet-penalty $L --policies greedy_rd mpc_stoch --out $R/caiso_test_lam${L}_stoch
+done
+$RUN --price tou --split test --policies greedy_rd mpc_stoch --out $R/tou_test_stoch
 echo BASELINES_DONE
