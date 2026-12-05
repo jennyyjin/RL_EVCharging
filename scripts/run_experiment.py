@@ -18,6 +18,10 @@ Policies
   mpc         SustainGym MPC (profit - carbon objective, horizon --lookahead)
   mpc_cost    evcharge.policies.CostMPC (price-forecast + unmet penalty objective; --env cost only)
   mpc_robust  CostMPC planning against (estimated departure - --departure-margin-min)
+  greedy_rd   greedy with the rampdown pilot cap for tapering batteries
+  mpc_stoch   stochastic CostMPC: weights each planned kWh by the probability the EV is still
+              plugged in (departure model fitted on the training days), plus rampdown
+  mpc_stoch_nord  mpc_stoch without rampdown (ablation)
   ppo         trained MaskablePPO policy from --ppo-model (scripts/train_ppo.py)
   oracle      perfect-foresight schedule (actual departures, realised prices): a reference,
               NOT an online policy. Also records the relaxed lower bound on total cost.
@@ -56,7 +60,8 @@ from sustaingym.envs.evcharging import (  # noqa: E402
 
 from evcharge.env import CostEVChargingEnv  # noqa: E402
 from evcharge.oracle import OraclePolicy  # noqa: E402
-from evcharge.policies import LLF, CostMPC  # noqa: E402
+from evcharge.departures import DepartureModel  # noqa: E402
+from evcharge.policies import LLF, CostMPC, GreedyRampdown  # noqa: E402
 from evcharge.prices import PRICE_MODELS  # noqa: E402
 from evcharge import splits  # noqa: E402
 
@@ -85,9 +90,11 @@ def make_policy(name: str, env, args):
         return GreedyAlgorithm(env)
     if name == 'llf':
         return LLF(env)
+    if name == 'greedy_rd':
+        return GreedyRampdown(env)
     if name == 'mpc':
         return MPC(env, lookahead=args.lookahead)
-    if name in ('mpc_cost', 'mpc_robust', 'oracle', 'ppo'):
+    if name in ('mpc_cost', 'mpc_robust', 'mpc_stoch', 'mpc_stoch_nord', 'oracle', 'ppo'):
         assert isinstance(env, CostEVChargingEnv), f'{name} requires --env cost'
     if name == 'mpc_cost':
         return CostMPC(env, lookahead=args.cost_lookahead)
@@ -95,6 +102,9 @@ def make_policy(name: str, env, args):
         assert args.departure_margin_min % 5 == 0 and args.departure_margin_min > 0, \
             'mpc_robust needs --departure-margin-min, a positive multiple of 5'
         return CostMPC(env, lookahead=args.cost_lookahead, departure_margin=args.departure_margin_min // 5)
+    if name in ('mpc_stoch', 'mpc_stoch_nord'):
+        return CostMPC(env, lookahead=args.cost_lookahead, departure_model=DepartureModel.fit('train'),
+                       rampdown=name == 'mpc_stoch')
     if name == 'oracle':
         return OraclePolicy(env)
     if name == 'ppo':
@@ -190,7 +200,8 @@ def run_episode(policy_name: str, seed: int, args) -> tuple[dict, list[dict], li
         'moer_sim_day': str(env.data_generator.day.date()) if args.generator == 'real' else 'n/a',
         'input_hash': sig, 'solver': compat.STATS.solver,
         'lookahead': {'mpc': args.lookahead, 'mpc_cost': args.cost_lookahead,
-                      'mpc_robust': args.cost_lookahead}.get(policy_name),
+                      'mpc_robust': args.cost_lookahead, 'mpc_stoch': args.cost_lookahead,
+                      'mpc_stoch_nord': args.cost_lookahead}.get(policy_name),
         'departure_margin_min': args.departure_margin_min if policy_name == 'mpc_robust' else 0,
         'uses_future_information': policy_name == 'oracle',
         'split': splits.split_of_seed(seed) if args.generator == 'real' and args.period == splits.PERIOD else 'n/a',
@@ -305,7 +316,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--env', choices=['default', 'cost'], default='cost')
     p.add_argument('--policies', nargs='+', default=['greedy', 'llf', 'mpc_cost'],
-                   choices=['greedy', 'llf', 'mpc', 'mpc_cost', 'mpc_robust', 'ppo', 'oracle'])
+                   choices=['greedy', 'greedy_rd', 'llf', 'mpc', 'mpc_cost', 'mpc_robust',
+                            'mpc_stoch', 'mpc_stoch_nord', 'ppo', 'oracle'])
     p.add_argument('--generator', choices=['real', 'gmm'], default='real',
                    help='real = replay bundled historical ACN-Data sessions (sequential days); '
                         'gmm = synthetic sessions sampled from SustainGym\'s bundled GMM fitted to ACN-Data')

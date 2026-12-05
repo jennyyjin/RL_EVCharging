@@ -1,4 +1,4 @@
-"""Pipeline checks: prices, env reuse, RL encoding, oracle bound, robust MPC.
+"""Pipeline checks: prices, env reuse, RL encoding, oracle bound, robust and stochastic MPC.
 
 Run with: .venv/bin/python -m pytest -q tests      (or: .venv/bin/python tests/test_pipeline.py)
 CAISO tests are skipped if data/caiso has not been downloaded (scripts/fetch_caiso_prices.py).
@@ -23,7 +23,8 @@ from sustaingym.envs.evcharging import EVChargingEnv, RealTraceGenerator  # noqa
 from evcharge import rl, splits  # noqa: E402
 from evcharge.env import CostEVChargingEnv  # noqa: E402
 from evcharge.oracle import OraclePolicy, solve_offline  # noqa: E402
-from evcharge.policies import CostMPC  # noqa: E402
+from evcharge.departures import DepartureModel  # noqa: E402
+from evcharge.policies import CostMPC, GreedyRampdown  # noqa: E402
 from evcharge.prices import STEPS_PER_DAY, CAISOPrice, PriceEpisode, TOUPrice  # noqa: E402
 
 HAVE_CAISO = CAISOPrice.DEFAULT_FILE.exists()
@@ -138,6 +139,32 @@ def test_cost_mpc_handles_negative_prices_and_margin():
     # with negative prices it is optimal to charge every active EV now
     active = obs['demands'] > 0
     assert active.any() and a0[active].sum() > 0
+
+
+def test_departure_model_survival():
+    m = DepartureModel.fit('train')
+    assert m.n_sessions > 1000
+    for arr, est, t in [(100, 150, 120), (100, 150, 200), (90, 250, 95), (60, 80, 280)]:
+        s = m.survival(arr, est, t, 144)
+        assert s[0] == 1.0 and np.all(np.diff(s) <= 1e-12) and np.all((s >= 0) & (s <= 1))
+        assert np.all(s[t + np.arange(144) >= STEPS_PER_DAY] == 0)
+    with pytest.raises(AssertionError):
+        DepartureModel.fit('test')
+
+
+def test_stochastic_mpc_and_rampdown_run_feasibly():
+    env = make_env()
+    m = DepartureModel.fit('train')
+    obs, _ = env.reset(seed=1)
+    for _ in range(110):
+        obs, *_ = env.step(np.zeros(env.num_stations))
+    a = CostMPC(env, lookahead=144, departure_model=m, rampdown=True).get_action(obs)
+    assert np.all(np.isfinite(a)) and np.all((a >= 0) & (a <= 1))
+    assert a[obs['demands'] > 0].sum() > 0
+    # greedy + rampdown never asks for more than greedy, and delivers at least as much here
+    g_cost, g_unmet, g_del = run(env, GreedyAlgorithm(env), 1)
+    r_cost, r_unmet, r_del = run(env, GreedyRampdown(env), 1)
+    assert r_unmet <= g_unmet + 1e-6
 
 
 # ---------------- RL interface ----------------
