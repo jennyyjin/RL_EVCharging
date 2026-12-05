@@ -51,8 +51,9 @@ actual departures, so it's a fair comparison with greedy and LLF.
    real violations: 4.9 violating steps per day for MPC on the replayed Summer 2019 week, vs. 0.9
    for greedy.
 5. **No battery-tail handling.** The paper's rampdown heuristic (Sec. V-E) has no counterpart, so
-   MPC can assign current that a tapering battery can't absorb, and that capacity is wasted. We
-   haven't measured how much this matters.
+   MPC can assign current that a tapering battery can't absorb, and that capacity is wasted. Greedy
+   has the same problem. Adding a simple rampdown cap to greedy saves $0.41/day on our test days
+   (see `methods.md`, Rampdown).
 6. **No unmet-energy penalty.** Neither the paper's configured objectives nor SustainGym use u^NC.
    Our task needs one.
 

@@ -51,7 +51,7 @@ fixed tariff, the settlement price, observed price and forecast are all just the
 
 | split | days | seeds | used for |
 |---|---|---|---|
-| train | May 1 – Jun 30, 2019 (61) | 0–60 | PPO training |
+| train | May 1 – Jun 30, 2019 (61) | 0–60 | PPO training, departure model |
 | val | Jul 1–31, 2019 (31) | 61–91 | PPO checkpoint selection, robust-MPC margin |
 | test | Aug 1–31, 2019 (31) | 92–122 | final comparison |
 
@@ -64,8 +64,10 @@ defined in `evcharge/splits.py`.
 ## 3. Policies
 
 Every online policy sees the same things: remaining demand, the driver's estimated departure, the
-observed price and the price forecast. None of them sees actual departures, future arrivals or
-future real-time prices. All actions go through the same projection and feasible rounding.
+observed price and the price forecast. The two new policies also use things an operator has: the
+session's arrival time (`mpc_stoch`) and the metered current of the last interval (rampdown). None
+of them sees actual departures, future arrivals or future real-time prices. All actions go
+through the same projection and feasible rounding.
 
 | name | description |
 |---|---|
@@ -74,6 +76,9 @@ future real-time prices. All actions go through the same projection and feasible
 | `mpc` | SustainGym MPC (profit − carbon). Kept as a reference; it optimizes the wrong objective for our task |
 | `mpc_cost` | CostMPC: 12 h receding horizon, minimizes forecast energy cost + λ × projected unmet energy (ASA-PM style) |
 | `mpc_robust` | CostMPC planning against (estimated departure − margin) |
+| `greedy_rd` | greedy with the rampdown cap for tapering batteries |
+| `mpc_stoch` | stochastic MPC: CostMPC that weights each planned kWh by the chance the EV is still there, plus rampdown |
+| `mpc_stoch_nord` | `mpc_stoch` without rampdown (ablation) |
 | `ppo` | MaskablePPO with a parameter-shared per-charger policy (Section 4) |
 | `oracle` | Perfect-foresight schedule. Not online: it uses actual departures and realized prices |
 
@@ -92,6 +97,58 @@ on test and in the penalty sweep.
 larger margin might do a little better. As the margin grows, robust MPC behaves more and more like
 greedy, which charges every EV as if it were about to leave.
 
+### Rampdown
+
+SustainGym's battery model charges at the pilot until 80% charge, then its maximum rate falls
+toward zero as it fills. Near the end of a session an EV can draw a few amps on a 32 A pilot, and
+the network limits are applied to pilots, not to what's drawn. Under greedy, about 36 kWh/day of
+pilot on the test days goes unused this way, and the network is congested in 27% of steps, so
+other EVs get cut while that capacity is wasted.
+
+Lee et al.'s ASA handles this with a rampdown step (Sec. V-E), and nothing in our comparison had
+one. Ours is simple: if an EV drew more than 1 A below its pilot in the last interval, its pilot
+is capped at the smallest allowed pilot at or above (measured current + 1 A) for the rest of the
+session. Taper only lowers the draw, so the cap never holds an EV back. It only needs the
+measured current of the last interval, which an ACN meters anyway. `greedy_rd` is greedy with
+this cap, and `mpc_stoch` uses it too (`Rampdown` in `evcharge/policies.py`).
+
+### Stochastic MPC
+
+Driver estimates are poor. On the training days the actual stay correlates only 0.32 with the
+estimated stay. The median driver leaves 50 minutes after their estimate, but 10% leave more than
+2.5 hours early. CostMPC treats the estimate as exact, so it defers charging it never gets to do.
+Robust MPC shifts every deadline by the same margin, which is too cautious for late drivers and
+not cautious enough for early ones.
+
+The stochastic MPC uses the distribution instead. `evcharge/departures.py` fits the empirical
+distribution of (actual − estimated departure) on the 61 training days (1,487 sessions), split
+into 5 bins by estimated stay, since short and long estimated stays behave differently. For an EV
+still plugged in at step t, it gives
+
+S_i(τ) = P(EV i is still plugged in during interval t + τ | it is plugged in at t),
+
+computed from the training sessions in its bin that lasted past t. If fewer than 30 of them did,
+we pool the bins, and if that's still too few we assume the remaining stay is geometric with a
+mean of 1 hour.
+
+Since a plan never delivers more than the remaining demand, expected unmet energy is linear in
+the plan:
+
+E[unmet_i] = d_i − Σ_τ S_i(τ) e_i,τ.
+
+So the expected-cost problem is the same convex program as CostMPC, with the hard deadline
+replaced by these weights. Charging EV i in interval τ is worth λ·S_i(τ) minus the forecast price.
+This does two things at once. When the network is congested, EVs likely to leave soon get
+capacity first. And charging is deferred to a cheaper hour only when the expected penalty is
+smaller than the saving. Charging is allowed wherever S_i(τ) > 0, so EVs that stay past their
+estimate keep charging. Everything else (12 h horizon, tie-break terms, network constraints) is
+as in CostMPC.
+
+The model uses each session's arrival time and estimated departure, which the operator knows,
+and nothing about the actual departure. Its settings (5 bins, the fallbacks, the 1 A rampdown
+slack) were fixed before any run and never tuned. Validation was only used as a check that it
+works before running test.
+
 ### Oracle and lower bound
 
 `evcharge/oracle.py` solves one convex problem for the whole day, using actual arrivals and
@@ -105,7 +162,9 @@ its optimal value is a lower bound on the total cost of any policy that day. We 
 of every run against it. None goes below it, and the closest is $0.005/day above.
 
 The `oracle` policy also plays this plan through the simulator. Because of rounding and battery
-taper, that realized cost can be worse than greedy's on some days.
+taper, that realized cost can be worse than greedy's on some days. On validation it is even
+worse than the stochastic MPC, since its plan assumes no taper. The bound, not the realized
+oracle, is the real reference, which is why we report the share of the gap to it.
 
 ## 4. PPO
 
@@ -207,8 +266,8 @@ greedy. For the no-bias run, seed variance is unknown.
 
 ```bash
 .venv/bin/python scripts/fetch_caiso_prices.py --start 2026-04-28 --end 2026-08-30   # data, ~3 min
-.venv/bin/python -m pytest -q tests                                                  # 12 tests
-scripts/run_baselines.sh 4                                                           # baselines, ~2.5 h
+.venv/bin/python -m pytest -q tests                                                  # 14 tests
+scripts/run_baselines.sh 4                                       # all non-RL runs incl. stochastic MPC, ~3.5 h
 RUN=".venv/bin/python scripts/run_experiment.py --env cost --price caiso --solver CLARABEL --workers 4"
 TRAIN=".venv/bin/python scripts/train_ppo.py --arch shared --price caiso --eval-every 150000 --seed 0 --solver CLARABEL"
 
@@ -234,9 +293,11 @@ $RUN --split val --unmet-penalty 0.1 --policies mpc_robust --departure-margin-mi
 
 # figures
 .venv/bin/python scripts/make_figures.py \
-  --test results/eval/caiso_test results/eval/caiso_test_ppo_lam1_seed0 \
+  --test results/eval/caiso_test results/eval/caiso_test_ppo_lam1_seed0 results/eval/caiso_test_stoch \
   --sweep results/eval/caiso_test results/eval/caiso_test_lam0.1 results/eval/caiso_test_lam0.25 \
           results/eval/caiso_test_lam0.5 results/eval/caiso_test_ppo_lam1_seed0 results/eval/caiso_test_lam0.1_ppo_seed0 \
+          results/eval/caiso_test_stoch results/eval/caiso_test_lam0.1_stoch results/eval/caiso_test_lam0.25_stoch \
+          results/eval/caiso_test_lam0.5_stoch \
   --ppo-runs results/ppo/shared_caiso_lam1_seed0 results/ppo/shared_caiso_lam0.1_seed0 \
              results/ppo/shared_caiso_lam0.1_nobias_seed0 \
   --val results/eval/caiso_val_base results/eval/caiso_val_robust120 results/eval/caiso_val_lam0.1_base \
@@ -249,15 +310,17 @@ section back in at the top.
 
 ```bash
 MT=".venv/bin/python scripts/make_tables.py"; E=results/eval; {
-$MT --merge --title "Main result: test days (Aug 2019), CAISO, λ = \$1/kWh" $E/caiso_test $E/caiso_test_ppo_lam1_seed0
-$MT --no-header --merge --title "Test days, CAISO, λ = \$0.5/kWh" $E/caiso_test_lam0.5
-$MT --no-header --merge --title "Test days, CAISO, λ = \$0.25/kWh" $E/caiso_test_lam0.25
+$MT --merge --title "Main result: test days (Aug 2019), CAISO, λ = \$1/kWh" $E/caiso_test $E/caiso_test_ppo_lam1_seed0 $E/caiso_test_stoch
+$MT --no-header --merge --title "Test days, CAISO, λ = \$0.5/kWh" $E/caiso_test_lam0.5 $E/caiso_test_lam0.5_stoch
+$MT --no-header --merge --title "Test days, CAISO, λ = \$0.25/kWh" $E/caiso_test_lam0.25 $E/caiso_test_lam0.25_stoch
 $MT --no-header --merge --title "Test days, CAISO, λ = \$0.1/kWh (PPO: selected greedy-initialised model, plus the no-initial-bias ablation)" \
-    $E/caiso_test_lam0.1 $E/caiso_test_lam0.1_ppo_seed0 $E/caiso_test_lam0.1_ppo_nobias_seed0
-$MT --no-header --merge --title "Test days, TOU tariff (secondary price setting), λ = \$1/kWh" $E/tou_test
+    $E/caiso_test_lam0.1 $E/caiso_test_lam0.1_ppo_seed0 $E/caiso_test_lam0.1_ppo_nobias_seed0 $E/caiso_test_lam0.1_stoch
+$MT --no-header --merge --title "Test days, TOU tariff (secondary price setting), λ = \$1/kWh" $E/tou_test $E/tou_test_stoch
 $MT --no-header --merge --title "Validation days (Jul 2019), CAISO, λ = \$1/kWh: robust-MPC margin selection" \
     $E/caiso_val_base $E/caiso_val_robust30 $E/caiso_val_robust60 $E/caiso_val_robust120
+$MT --no-header --merge --title "Validation days (Jul 2019), CAISO, λ = \$1/kWh: rampdown and stochastic MPC (check only, nothing tuned)" $E/caiso_val_stoch
 $MT --no-header --merge --title "Validation days (Jul 2019), CAISO, λ = \$0.1/kWh" $E/caiso_val_lam0.1_base $E/caiso_val_lam0.1_robust120
+$MT --no-header --merge --title "Validation days (Jul 2019), CAISO, λ = \$0.1/kWh: rampdown and stochastic MPC" $E/caiso_val_lam0.1_stoch
 $MT --no-header results/cost_tou_real_caltech_may2019 results/sustaingym_default_real_caltech_may2019_wk1 \
     results/sustaingym_default_gmm_caltech_summer2019
 } > docs/results.md

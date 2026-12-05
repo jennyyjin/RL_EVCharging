@@ -10,49 +10,70 @@ Figures are in `figures/` and methods are in [`methods.md`](methods.md).
 Unless noted, these are the 31 test days (August 2019, 693 EVs) with CAISO prices and
 λ = $1/kWh. Differences are paired by day (mean ± s.e.).
 
-1. **Greedy is hard to beat.** Greedy costs $93.42/day. The perfect-foresight lower bound is
-   $87.43, and the oracle schedule played through the simulator costs $91.01 (−$2.42 ± 1.09). None
-   of the online policies closes any of that gap.
+1. **The stochastic MPC is the best online policy.** It costs $91.92/day against greedy's
+   $93.42 (−$1.51 ± 0.78), lower on 16 days and higher on 8. That closes 25% of the gap between
+   greedy and the perfect-foresight lower bound ($87.43). The oracle schedule played through the
+   simulator closes 40% ($91.01). On test alone the difference is borderline (p = 0.06, paired
+   t-test; Wilcoxon p = 0.07). Validation, where nothing was tuned, shows the same thing
+   (−$1.32 ± 0.58, p = 0.03). Over all 62 days it is −$1.41 ± 0.48 (p = 0.005).
 
-2. **Trusting the estimated departure hurts.** CostMPC costs $3.09 ± 0.89/day more than greedy
+2. **Where the gain comes from.** The stochastic MPC delivers 1.6 kWh/day more than greedy and
+   pays $0.10/day more for energy, because it uses network capacity better when the network is
+   congested (27% of steps). It charges first the EVs that are likely to leave soon, using a
+   departure model learned from the training months, and it keeps charging EVs that are likely
+   to stay past their estimate. Rampdown adds a little on top (−$1.51 with it vs −$1.33 without).
+
+3. **Rampdown alone is a small but reliable gain.** Greedy with the rampdown cap saves
+   $0.41 ± 0.12/day (19 days lower, 3 higher, p < 0.01). It stops giving full pilots to batteries
+   that are tapering and can't use them, so other EVs get that capacity. It beats greedy in every
+   setting we ran, including TOU.
+
+4. **Trusting the estimated departure hurts.** CostMPC costs $3.09 ± 0.89/day more than greedy
    and only beats it on 3 of 31 days. It saves $0.20/day on energy but leaves 3.3 kWh/day more
    unmet. Drivers who left more than 15 minutes early account for all of it: +125 kWh over the
    month, partly offset by −23 kWh on everyone else (`figures/early_departure`).
 
-3. **A departure margin fixes most of that.** Robust MPC with the 120-minute margin chosen on
-   validation is $0.57 ± 0.45/day behind greedy. That recovers 82% of CostMPC's loss, but it still
-   doesn't beat greedy.
+5. **A fixed departure margin isn't enough.** Robust MPC with the 120-minute margin chosen on
+   validation recovers 82% of CostMPC's loss but is still $0.57 ± 0.45/day behind greedy. A
+   single margin is too cautious for drivers who stay late and not cautious enough for the ones
+   who leave hours early. The departure distribution handles both.
 
-4. **PPO converges to greedy.** At λ = 1, PPO's validation cost stayed at greedy's $59.56 for all
+6. **The ordering holds across penalties.** At λ = 0.5, 0.25 and 0.1 the stochastic MPC is the
+   cheapest online policy (−$0.57, −$0.19, −$0.26/day vs greedy), and it is the only MPC that
+   is cheaper than greedy at every λ. None of these differences is significant on its own. Its
+   cost-service curve is closest to the oracle's at every λ (`figures/frontier`). At λ = 0.1 the
+   oracle still saves $1.48 ± 0.49/day, so most of the room there needs information no online
+   policy has (realized prices and actual departures).
+
+7. **PPO converges to greedy.** At λ = 1, PPO's validation cost stayed at greedy's $59.56 for all
    1.5M steps, and on test it matches greedy on every day. It is learning: the mean training-episode
    cost of the stochastic policy drops from $76.4/day in the first 10% of episodes to $62.3/day in
-   the last 10%. Its deterministic choice just stays at full rate, which the small oracle gap
-   suggests is close to optimal.
+   the last 10%. Its deterministic choice just stays at full rate. The PPO run without the greedy
+   initialization (λ = 0.1) is $1.56 ± 0.32/day worse than greedy on test. It pays the same
+   average price per kWh ($0.0520) and delivers 33 kWh/day less, so it learned to charge less,
+   not to charge at cheaper times. What PPO is missing is a model of when drivers leave. The
+   stochastic MPC gets that from the training data directly.
 
-5. **A lower penalty doesn't open up much room.** At λ = $0.1/kWh, the oracle saves
-   $1.48 ± 0.49/day over greedy. CostMPC (−$0.12 ± 0.20) and robust MPC (−$0.19 ± 0.20) are
-   statistically tied with greedy, and the selected PPO model is greedy again. The PPO run without
-   the greedy initialization improved on validation from $18.47 to $16.09/day over 0.9M steps, but
-   never got below greedy's $15.29. On test it is $1.56 ± 0.32/day worse. It pays the same average
-   price per kWh as greedy ($0.0520) and delivers 33 kWh/day less, so it learned to charge less,
-   not to charge at cheaper times.
-
-6. **Why there's so little room.** About 90% of greedy's unmet energy couldn't have been
+8. **Why the gains are small in dollars.** About 90% of greedy's unmet energy couldn't have been
    delivered even at 32 A for the whole stay (76.2 kWh/day unmet, only 7.8 avoidable). CAISO's
    cheapest hours (07:00–12:00) also overlap with when Caltech drivers arrive, so charging right
-   away is already cheap.
+   away is already cheap. So we report the share of the greedy-to-bound gap each policy closes.
 
-7. **The TOU tariff gives the same ordering.** Greedy is ahead of LLF (+$0.14), robust MPC (+$1.03)
-   and CostMPC (+$5.83). The oracle saves $3.99/day.
+9. **TOU is the exception.** Under the TOU tariff the stochastic MPC is $0.40 ± 0.77/day behind
+   greedy (not significant). With a peak price of $0.267/kWh it defers more energy and pays for
+   it in unmet energy. CostMPC (+$5.83) and robust MPC (+$1.03) do worse. Greedy + rampdown is
+   the best online policy there (−$0.40 ± 0.11), and the oracle saves $3.99/day.
 
-8. **LLF looks bad at the 0.1 kWh tolerance.** At 1 kWh, LLF serves slightly more EVs than greedy
-   (0.810 vs 0.795). At 0.1 kWh it serves far fewer (0.590 vs 0.713). This fits how acnportal caps
-   each EV at its remaining demand: once the remainder is below the 6 A minimum pilot, no allowed
-   rate fits and the EV gets nothing.
+10. **LLF looks bad at the 0.1 kWh tolerance.** At 1 kWh, LLF serves slightly more EVs than
+    greedy (0.810 vs 0.795). At 0.1 kWh it serves far fewer (0.590 vs 0.713). This fits how
+    acnportal caps each EV at its remaining demand: once the remainder is below the 6 A minimum
+    pilot, no allowed rate fits and the EV gets nothing.
 
-9. **Sanity checks pass.** Every run has zero network violations, and all policies see identical
-   inputs on each day (checked by hash). No run falls below the lower bound on any day; the closest
-   is $0.005/day above it.
+11. **Sanity checks pass.** Every run has zero network violations, and all policies see identical
+    inputs on each day (checked by hash). No run falls below the lower bound on any day; the
+    closest is $0.005/day above it. Nothing about the new policies was tuned on validation or
+    test: the departure model is fit on the training months, and its settings (5 bins, 1 A
+    rampdown slack) were fixed before any run.
 
 ## Main result: test days (Aug 2019), CAISO, λ = $1/kWh
 
@@ -69,6 +90,9 @@ Price: CAISO wholesale LMP at DLAP_SCE-APND. Settlement = real-time 5-min LMP; p
 | mpc_robust (120 min) | 31 | 693 | 10236.6 | 76.8 | 8.4 | 0.792 | 0.710 | 17.19 | 0.0521 | 76.80 | 93.99 | -0.09 | 0 | 43.1 |
 | oracle (perfect foresight) | 31 | 693 | 10315.6 | 74.3 | 5.8 | 0.804 | 0.391 | 16.75 | 0.0503 | 74.25 | 91.01 | 0.40 | 0 | 1.6 |
 | ppo [shared_caiso_lam1_seed0] | 31 | 693 | 10254.5 | 76.2 | 7.8 | 0.795 | 0.713 | 17.20 | 0.0520 | 76.22 | 93.42 | 0.00 | 0 | 2.2 |
+| greedy + rampdown | 31 | 693 | 10267.7 | 75.8 | 7.4 | 0.799 | 0.703 | 17.21 | 0.0520 | 75.80 | 93.01 | 0.07 | 0 | 1.6 |
+| stochastic MPC | 31 | 693 | 10304.4 | 74.6 | 6.2 | 0.802 | 0.714 | 17.30 | 0.0520 | 74.62 | 91.92 | 0.25 | 0 | 83.4 |
+| stochastic MPC, no rampdown | 31 | 693 | 10298.8 | 74.8 | 6.4 | 0.799 | 0.714 | 17.29 | 0.0521 | 74.80 | 92.09 | 0.22 | 0 | 81.9 |
 
 Relaxed perfect-foresight lower bound on total cost (continuous rates, no battery taper, actual departures, realised prices): **$87.43/day**. No policy can do better on these days.
 
@@ -84,6 +108,9 @@ PPO checkpoints (selected on validation days): `results/ppo/shared_caiso_lam1_se
 | mpc_robust (120 min) | -0.01 ± 0.04 (13/31) | -0.58 ± 0.48 | +0.58 ± 0.48 (13/31) | +0.57 ± 0.45 (13/31) |
 | oracle (perfect foresight) | -0.45 ± 0.13 (25/31) | +1.97 ± 1.16 | -1.97 ± 1.16 (16/31) | -2.42 ± 1.09 (17/31) |
 | ppo [shared_caiso_lam1_seed0] | +0.00 ± 0.00 (0/31) | +0.00 ± 0.00 | +0.00 ± 0.00 (0/31) | +0.00 ± 0.00 (0/31) |
+| greedy + rampdown | +0.02 ± 0.01 (9/31) | +0.43 ± 0.13 | -0.43 ± 0.13 (19/31) | -0.41 ± 0.12 (19/31) |
+| stochastic MPC | +0.10 ± 0.06 (12/31) | +1.61 ± 0.83 | -1.61 ± 0.83 (13/31) | -1.51 ± 0.78 (16/31) |
+| stochastic MPC, no rampdown | +0.10 ± 0.06 (12/31) | +1.43 ± 0.81 | -1.43 ± 0.81 (13/31) | -1.33 ± 0.76 (15/31) |
 
 
 LLF check: in 4636 charging steps, the env's projection + rounding changed the LLF allocation in 0.
@@ -101,6 +128,8 @@ Price: CAISO wholesale LMP at DLAP_SCE-APND. Settlement = real-time 5-min LMP; p
 | mpc_cost | 31 | 693 | 10151.0 | 79.6 | 11.2 | 0.756 | 0.668 | 16.99 | 0.0519 | 39.78 | 56.77 | -0.45 | 0 | 43.3 |
 | mpc_robust (120 min) | 31 | 693 | 10236.1 | 76.8 | 8.4 | 0.792 | 0.710 | 17.19 | 0.0521 | 38.41 | 55.60 | -0.09 | 0 | 41.0 |
 | oracle (perfect foresight) | 31 | 693 | 10285.5 | 75.2 | 6.8 | 0.801 | 0.326 | 16.47 | 0.0496 | 37.61 | 54.08 | 0.38 | 0 | 1.6 |
+| greedy + rampdown | 31 | 693 | 10267.7 | 75.8 | 7.4 | 0.799 | 0.703 | 17.21 | 0.0520 | 37.90 | 55.11 | 0.06 | 0 | 1.2 |
+| stochastic MPC | 31 | 693 | 10295.0 | 74.9 | 6.5 | 0.799 | 0.713 | 17.28 | 0.0520 | 37.46 | 54.74 | 0.18 | 0 | 71.5 |
 
 Relaxed perfect-foresight lower bound on total cost (continuous rates, no battery taper, actual departures, realised prices): **$52.07/day**. No policy can do better on these days.
 
@@ -112,6 +141,8 @@ Relaxed perfect-foresight lower bound on total cost (continuous rates, no batter
 | mpc_cost | -0.21 ± 0.09 (24/31) | -3.34 ± 0.98 | +3.34 ± 0.98 (4/31) | +1.47 ± 0.41 (3/31) |
 | mpc_robust (120 min) | -0.01 ± 0.04 (13/31) | -0.60 ± 0.48 | +0.60 ± 0.48 (13/31) | +0.29 ± 0.21 (13/31) |
 | oracle (perfect foresight) | -0.73 ± 0.19 (27/31) | +1.00 ± 1.12 | -1.00 ± 1.12 (12/31) | -1.23 ± 0.53 (14/31) |
+| greedy + rampdown | +0.02 ± 0.01 (9/31) | +0.43 ± 0.13 | -0.43 ± 0.13 (19/31) | -0.20 ± 0.06 (19/31) |
+| stochastic MPC | +0.08 ± 0.06 (12/31) | +1.30 ± 0.89 | -1.30 ± 0.89 (12/31) | -0.57 ± 0.39 (16/31) |
 
 
 LLF check: in 4636 charging steps, the env's projection + rounding changed the LLF allocation in 0.
@@ -129,6 +160,8 @@ Price: CAISO wholesale LMP at DLAP_SCE-APND. Settlement = real-time 5-min LMP; p
 | mpc_cost | 31 | 693 | 10151.1 | 79.6 | 11.2 | 0.755 | 0.668 | 16.99 | 0.0519 | 19.89 | 36.88 | -0.33 | 0 | 43.0 |
 | mpc_robust (120 min) | 31 | 693 | 10236.3 | 76.8 | 8.4 | 0.792 | 0.710 | 17.19 | 0.0521 | 19.20 | 36.39 | -0.07 | 0 | 40.9 |
 | oracle (perfect foresight) | 31 | 693 | 10254.2 | 76.2 | 7.8 | 0.801 | 0.244 | 16.40 | 0.0496 | 19.06 | 35.46 | 0.42 | 0 | 1.5 |
+| greedy + rampdown | 31 | 693 | 10267.7 | 75.8 | 7.4 | 0.799 | 0.703 | 17.21 | 0.0520 | 18.95 | 36.16 | 0.05 | 0 | 1.2 |
+| stochastic MPC | 31 | 693 | 10282.2 | 75.3 | 6.9 | 0.798 | 0.710 | 17.23 | 0.0520 | 18.83 | 36.07 | 0.10 | 0 | 73.7 |
 
 Relaxed perfect-foresight lower bound on total cost (continuous rates, no battery taper, actual departures, realised prices): **$34.37/day**. No policy can do better on these days.
 
@@ -140,6 +173,8 @@ Relaxed perfect-foresight lower bound on total cost (continuous rates, no batter
 | mpc_cost | -0.20 ± 0.09 (24/31) | -3.34 ± 0.98 | +3.34 ± 0.98 (3/31) | +0.63 ± 0.17 (3/31) |
 | mpc_robust (120 min) | -0.01 ± 0.04 (13/31) | -0.59 ± 0.48 | +0.59 ± 0.48 (13/31) | +0.14 ± 0.09 (13/31) |
 | oracle (perfect foresight) | -0.79 ± 0.19 (27/31) | -0.01 ± 1.09 | +0.01 ± 1.09 (10/31) | -0.79 ± 0.28 (18/31) |
+| greedy + rampdown | +0.02 ± 0.01 (9/31) | +0.43 ± 0.13 | -0.43 ± 0.13 (19/31) | -0.09 ± 0.02 (20/31) |
+| stochastic MPC | +0.04 ± 0.07 (15/31) | +0.89 ± 0.89 | -0.89 ± 0.89 (9/31) | -0.19 ± 0.17 (14/31) |
 
 
 LLF check: in 4636 charging steps, the env's projection + rounding changed the LLF allocation in 0.
@@ -159,6 +194,8 @@ Price: CAISO wholesale LMP at DLAP_SCE-APND. Settlement = real-time 5-min LMP; p
 | oracle (perfect foresight) | 31 | 693 | 9638.4 | 96.1 | 27.7 | 0.752 | 0.153 | 13.73 | 0.0442 | 9.61 | 23.34 | 0.82 | 0 | 1.5 |
 | ppo [shared_caiso_lam0.1_seed0] | 31 | 693 | 10254.5 | 76.2 | 7.8 | 0.795 | 0.713 | 17.20 | 0.0520 | 7.62 | 24.82 | 0.00 | 0 | 2.1 |
 | ppo [shared_caiso_lam0.1_nobias_seed0] | 31 | 693 | 9244.8 | 108.8 | 40.4 | 0.593 | 0.494 | 15.50 | 0.0520 | 10.88 | 26.38 | -0.87 | 0 | 2.0 |
+| greedy + rampdown | 31 | 693 | 10267.7 | 75.8 | 7.4 | 0.799 | 0.703 | 17.21 | 0.0520 | 7.58 | 24.79 | 0.01 | 0 | 1.2 |
+| stochastic MPC | 31 | 693 | 10045.1 | 83.0 | 14.6 | 0.768 | 0.685 | 16.26 | 0.0502 | 8.30 | 24.56 | 0.14 | 0 | 72.8 |
 
 Relaxed perfect-foresight lower bound on total cost (continuous rates, no battery taper, actual departures, realised prices): **$23.02/day**. No policy can do better on these days.
 
@@ -174,6 +211,8 @@ PPO checkpoints (selected on validation days): `results/ppo/shared_caiso_lam0.1_
 | oracle (perfect foresight) | -3.47 ± 1.46 (29/31) | -19.88 ± 10.16 | +19.88 ± 10.16 (8/31) | -1.48 ± 0.49 (26/31) |
 | ppo [shared_caiso_lam0.1_seed0] | +0.00 ± 0.00 (0/31) | +0.00 ± 0.00 | +0.00 ± 0.00 (0/31) | +0.00 ± 0.00 (0/31) |
 | ppo [shared_caiso_lam0.1_nobias_seed0] | -1.69 ± 0.90 (21/31) | -32.57 ± 10.28 | +32.57 ± 10.28 (1/31) | +1.56 ± 0.32 (1/31) |
+| greedy + rampdown | +0.02 ± 0.01 (9/31) | +0.43 ± 0.13 | -0.43 ± 0.13 (19/31) | -0.03 ± 0.01 (20/31) |
+| stochastic MPC | -0.93 ± 0.49 (21/31) | -6.76 ± 3.32 | +6.76 ± 3.32 (5/31) | -0.26 ± 0.20 (15/31) |
 
 PPO across 2 training seeds (mean ± sd of per-seed means): total cost $25.60 ± 1.10/day, energy cost $16.35 ± 1.20/day, unmet 92.5 ± 23.0 kWh/day.
 
@@ -193,6 +232,8 @@ Price: SCE TOU EV-4 summer tariff from Lee et al. (2021), **not CAISO market dat
 | mpc_cost | 31 | 693 | 10029.7 | 83.5 | 15.1 | 0.730 | 0.616 | 49.67 | 0.1535 | 83.48 | 133.14 | -0.72 | 0 | 41.6 |
 | mpc_robust (120 min) | 31 | 693 | 10218.2 | 77.4 | 9.0 | 0.784 | 0.704 | 50.95 | 0.1546 | 77.39 | 128.34 | -0.13 | 0 | 40.6 |
 | oracle (perfect foresight) | 31 | 693 | 10367.3 | 72.6 | 4.2 | 0.815 | 0.514 | 50.74 | 0.1517 | 72.59 | 123.32 | 0.49 | 0 | 1.3 |
+| greedy + rampdown | 31 | 693 | 10267.7 | 75.8 | 7.4 | 0.799 | 0.703 | 51.12 | 0.1543 | 75.80 | 126.92 | 0.05 | 0 | 1.3 |
+| stochastic MPC | 31 | 693 | 10223.8 | 77.2 | 8.8 | 0.794 | 0.701 | 50.50 | 0.1531 | 77.21 | 127.72 | -0.05 | 0 | 73.0 |
 
 Relaxed perfect-foresight lower bound on total cost (continuous rates, no battery taper, actual departures, realised prices): **$119.24/day**. No policy can do better on these days.
 
@@ -204,6 +245,8 @@ Relaxed perfect-foresight lower bound on total cost (continuous rates, no batter
 | mpc_cost | -1.43 ± 0.44 (26/31) | -7.25 ± 1.58 | +7.25 ± 1.58 (2/31) | +5.83 ± 1.18 (2/31) |
 | mpc_robust (120 min) | -0.15 ± 0.18 (13/31) | -1.17 ± 0.55 | +1.17 ± 0.55 (13/31) | +1.03 ± 0.41 (10/31) |
 | oracle (perfect foresight) | -0.35 ± 0.28 (22/31) | +3.64 ± 1.13 | -3.64 ± 1.13 (17/31) | -3.99 ± 1.07 (18/31) |
+| greedy + rampdown | +0.03 ± 0.03 (11/31) | +0.43 ± 0.13 | -0.43 ± 0.13 (19/31) | -0.40 ± 0.11 (19/31) |
+| stochastic MPC | -0.59 ± 0.29 (18/31) | -0.99 ± 1.03 | +0.99 ± 1.03 (5/31) | +0.40 ± 0.77 (9/31) |
 
 
 LLF check: in 4636 charging steps, the env's projection + rounding changed the LLF allocation in 0.
@@ -240,6 +283,28 @@ Relaxed perfect-foresight lower bound on total cost (continuous rates, no batter
 
 LLF check: in 4517 charging steps, the env's projection + rounding changed the LLF allocation in 0.
 
+## Validation days (Jul 2019), CAISO, λ = $1/kWh: rampdown and stochastic MPC (check only, nothing tuned)
+
+Data: replayed historical ACN-Data sessions, caltech, 2019-07-01 to 2019-07-31 (31 days, val split).
+
+Price: CAISO wholesale LMP at DLAP_SCE-APND. Settlement = real-time 5-min LMP; policies see the last completed real-time price and the published day-ahead forecast. Prices come from 2026 days mapped onto the 2019 sessions with the same weekday (OASIS no longer serves 2019). Unmet-energy penalty: $1/kWh at departure. Rounding: feasible. Solver: CLARABEL. Online policies see only estimated departures and the price information above.
+
+| policy | days | EVs | delivered kWh | unmet kWh/day | avoidable unmet kWh/day | served (tol 1 kWh) | served (tol 0.1 kWh) | energy cost $/day | avg price paid $/kWh | unmet penalty $/day | total cost $/day | violation steps | sim s/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| greedy | 31 | 655 | 9259.2 | 49.2 | 3.6 | 0.812 | 0.757 | 10.38 | 0.0347 | 49.18 | 59.56 | 0 | 1.2 |
+| greedy + rampdown | 31 | 655 | 9267.9 | 48.9 | 3.3 | 0.814 | 0.753 | 10.38 | 0.0347 | 48.90 | 59.29 | 0 | 1.3 |
+| stochastic MPC | 31 | 655 | 9302.6 | 47.8 | 2.2 | 0.824 | 0.766 | 10.46 | 0.0348 | 47.78 | 58.24 | 0 | 69.9 |
+| stochastic MPC, no rampdown | 31 | 655 | 9300.0 | 47.9 | 2.3 | 0.823 | 0.765 | 10.46 | 0.0349 | 47.87 | 58.32 | 0 | 69.3 |
+
+**Paired difference vs. greedy (same days)**: mean ± s.e. per day; "days lower" = days on which the policy's value is below greedy's.
+
+| policy | Δ energy cost $/day (days lower) | Δ delivered kWh/day | Δ unmet kWh/day (days lower) | Δ total cost $/day (days lower) |
+|---|---|---|---|---|
+| greedy + rampdown | +0.01 ± 0.00 (9/31) | +0.28 ± 0.09 | -0.28 ± 0.09 (17/31) | -0.27 ± 0.09 (15/31) |
+| stochastic MPC | +0.08 ± 0.05 (11/31) | +1.40 ± 0.62 | -1.40 ± 0.62 (14/31) | -1.32 ± 0.58 (17/31) |
+| stochastic MPC, no rampdown | +0.08 ± 0.05 (12/31) | +1.32 ± 0.62 | -1.32 ± 0.62 (13/31) | -1.24 ± 0.58 (15/31) |
+
+
 ## Validation days (Jul 2019), CAISO, λ = $0.1/kWh
 
 Data: replayed historical ACN-Data sessions, caltech, 2019-07-01 to 2019-07-31 (31 days, val split).
@@ -262,6 +327,28 @@ Relaxed perfect-foresight lower bound on total cost (continuous rates, no batter
 | mpc_cost | -0.11 ± 0.05 (17/31) | -2.60 ± 0.86 | +2.60 ± 0.86 (7/31) | +0.15 ± 0.08 (9/31) |
 | oracle (perfect foresight) | -1.02 ± 0.22 (31/31) | -3.63 ± 0.86 | +3.63 ± 0.86 (4/31) | -0.66 ± 0.21 (21/31) |
 | mpc_robust (120 min) | -0.01 ± 0.03 (12/31) | -0.48 ± 0.55 | +0.48 ± 0.55 (13/31) | +0.04 ± 0.05 (8/31) |
+
+
+## Validation days (Jul 2019), CAISO, λ = $0.1/kWh: rampdown and stochastic MPC
+
+Data: replayed historical ACN-Data sessions, caltech, 2019-07-01 to 2019-07-31 (31 days, val split).
+
+Price: CAISO wholesale LMP at DLAP_SCE-APND. Settlement = real-time 5-min LMP; policies see the last completed real-time price and the published day-ahead forecast. Prices come from 2026 days mapped onto the 2019 sessions with the same weekday (OASIS no longer serves 2019). Unmet-energy penalty: $0.1/kWh at departure. Rounding: feasible. Solver: CLARABEL. Online policies see only estimated departures and the price information above.
+
+| policy | days | EVs | delivered kWh | unmet kWh/day | avoidable unmet kWh/day | served (tol 1 kWh) | served (tol 0.1 kWh) | energy cost $/day | avg price paid $/kWh | unmet penalty $/day | total cost $/day | violation steps | sim s/day |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| greedy | 31 | 655 | 9259.2 | 49.2 | 3.6 | 0.812 | 0.757 | 10.38 | 0.0347 | 4.92 | 15.29 | 0 | 1.3 |
+| greedy + rampdown | 31 | 655 | 9267.9 | 48.9 | 3.3 | 0.814 | 0.753 | 10.38 | 0.0347 | 4.89 | 15.27 | 0 | 1.4 |
+| stochastic MPC | 31 | 655 | 9274.5 | 48.7 | 3.1 | 0.815 | 0.760 | 10.40 | 0.0348 | 4.87 | 15.27 | 0 | 80.9 |
+| stochastic MPC, no rampdown | 31 | 655 | 9272.4 | 48.8 | 3.2 | 0.815 | 0.760 | 10.40 | 0.0348 | 4.88 | 15.28 | 0 | 80.3 |
+
+**Paired difference vs. greedy (same days)**: mean ± s.e. per day; "days lower" = days on which the policy's value is below greedy's.
+
+| policy | Δ energy cost $/day (days lower) | Δ delivered kWh/day | Δ unmet kWh/day (days lower) | Δ total cost $/day (days lower) |
+|---|---|---|---|---|
+| greedy + rampdown | +0.01 ± 0.00 (9/31) | +0.28 ± 0.09 | -0.28 ± 0.09 (17/31) | -0.02 ± 0.01 (14/31) |
+| stochastic MPC | +0.03 ± 0.05 (14/31) | +0.49 ± 0.76 | -0.49 ± 0.76 (14/31) | -0.02 ± 0.04 (15/31) |
+| stochastic MPC, no rampdown | +0.03 ± 0.05 (15/31) | +0.42 ± 0.75 | -0.42 ± 0.75 (14/31) | -0.01 ± 0.04 (16/31) |
 
 
 ## Cost env: replayed historical ACN-Data sessions, caltech, 2019-05-01 to 2019-05-30 (30 days)

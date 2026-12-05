@@ -16,7 +16,9 @@ optimization-based schedulers. Everything is built on SustainGym's `EVChargingEn
 - Replayed Caltech ACN-Data sessions, split by month into train (May–June), validation (July) and
   test (August 2019).
 - Policies: greedy, LLF, SustainGym's MPC, our price-aware CostMPC, a robust MPC that plans for
-  early departures, PPO, and a perfect-foresight oracle that also gives a lower bound on cost.
+  early departures, a stochastic MPC that uses a departure model learned from the training
+  months, greedy with a rampdown cap for tapering batteries, PPO, and a perfect-foresight oracle
+  that also gives a lower bound on cost.
 - A paired experiment runner, a penalty sweep, scripts for tables and figures, and tests.
 
 See [`docs/methods.md`](docs/methods.md) for how it works, [`docs/results.md`](docs/results.md)
@@ -71,7 +73,7 @@ run, the figures and the tables are listed in [`docs/methods.md`](docs/methods.m
 
 ```bash
 .venv/bin/python scripts/fetch_caiso_prices.py --start 2026-04-28 --end 2026-08-30   # price data
-scripts/run_baselines.sh 4                          # all baselines on validation + test, ~2.5 h
+scripts/run_baselines.sh 4                          # all non-RL runs on validation + test, ~3.5 h
 .venv/bin/python scripts/train_ppo.py --arch shared --price caiso --unmet-penalty 1.0 \
     --timesteps 1500000 --n-envs 6 --n-steps 1152 --batch-size 1152 --lr 1e-4 \
     --eval-every 150000 --seed 0 --solver CLARABEL --out results/ppo/shared_caiso_lam1_seed0
@@ -89,6 +91,7 @@ slower for the MPCs):
 | LLF | 0.9 |
 | SustainGym MPC | 2 |
 | CostMPC / robust MPC (12 h horizon) | 14 |
+| stochastic MPC (12 h horizon) | ~50 with CLARABEL (not timed with MOSEK) |
 | oracle (one LP per day) | 1.5 |
 | PPO (inference) | 2 |
 
@@ -114,12 +117,18 @@ slower for the MPCs):
   forecast energy cost + unmet penalty over `--cost-lookahead` (default 12 h), with small
   tie-break terms, using estimated departures only.
 - `mpc_robust`: CostMPC planning against the estimated departure minus `--departure-margin-min`.
+- `mpc_stoch`: CostMPC where each planned kWh counts by the probability that the EV is still
+  plugged in then, from a departure model fitted on the training days (`evcharge/departures.py`).
+  Also uses rampdown. `mpc_stoch_nord` is the same without rampdown.
+- `greedy_rd`: greedy, but an EV whose battery is tapering (it drew more than 1 A below its pilot
+  last interval) gets its pilot capped near what it actually draws, so other EVs can use the rest.
 - `ppo`: a trained MaskablePPO policy, loaded with `--ppo-model <train_ppo.py output dir>`.
 - `oracle`: the perfect-foresight schedule from `evcharge/oracle.py`. It is not an online policy,
   since it uses actual departures and realized prices. Its runs also record the lower bound.
 
 All online policies get the same information: remaining demand, estimated departures, the observed
-price and the price forecast. None of them sees actual departures or future arrivals.
+price and the price forecast. `mpc_stoch` also uses each session's arrival time, and rampdown uses
+the metered current of the last interval. None of them sees actual departures or future arrivals.
 
 **Days**: `--split train|val|test` runs a date split (`evcharge/splits.py`). `--seeds` picks days
 directly, where seed *s* is `period_start + s` (seeds 0–29 of "Summer 2019" are May 1–30, 2019).
@@ -183,7 +192,8 @@ evcharge/compat.py             solver hook and ray stub (import before sustaingy
 evcharge/env.py                CostEVChargingEnv: prices, cost reward, feasible rounding
 evcharge/prices.py             price models: TOU tariff, CAISO
 evcharge/splits.py             train / validation / test date splits
-evcharge/policies.py           LLF (acnportal wrapper), CostMPC and robust MPC
+evcharge/policies.py           LLF (acnportal wrapper), CostMPC, robust and stochastic MPC, rampdown
+evcharge/departures.py         departure model fitted on the training days
 evcharge/oracle.py             perfect-foresight schedule and lower bound
 evcharge/rl.py                 PPO observation encoding, training env, shared per-charger policy
 scripts/fetch_caiso_prices.py  CAISO OASIS download with completeness checks
